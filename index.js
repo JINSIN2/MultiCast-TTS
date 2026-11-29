@@ -1765,11 +1765,55 @@ function keyHasAudio(key) {
     return !!key && (isLocalSfxKey(key) || !!storeIndex?.[key]);
 }
 
-/** Delivery tags for a spoken line, in order: thought tag, the character's "always" tags, the line's own tag. */
+/** Accents offered in the per-character panel. The value is the English tag the voice model reads. */
+const ACCENTS = [
+    ['British accent', '영국'],
+    ['American accent', '미국'],
+    ['Southern US accent', '미국 남부'],
+    ['New York accent', '뉴욕'],
+    ['Australian accent', '호주'],
+    ['Irish accent', '아일랜드'],
+    ['Scottish accent', '스코틀랜드'],
+    ['Indian English accent', '인도'],
+    ['French accent', '프랑스'],
+    ['German accent', '독일'],
+    ['Italian accent', '이탈리아'],
+    ['Spanish accent', '스페인'],
+    ['Russian accent', '러시아'],
+    ['Japanese accent', '일본'],
+    ['Korean accent', '한국'],
+    ['Chinese accent', '중국'],
+];
+const ACCENT_LEVELS = { slight: '약하게', '': '보통', strong: '강하게' };
+
+/** Clean a typed accent: no brackets, no commas (one tag only). */
+function cleanAccent(v) {
+    return String(v ?? '').replace(/[\[\],]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+/** Split a stored accent into { preset, level } when it is one of the listed ones; otherwise { custom }. */
+function splitAccent(v) {
+    const a = cleanAccent(v);
+    if (!a) return { preset: '', level: '' };
+    const m = /^(slight|strong)\s+(.+)$/i.exec(a);
+    const level = m ? m[1].toLowerCase() : '';
+    const base = m ? m[2] : a;
+    const hit = ACCENTS.find(([tag]) => tag.toLowerCase() === base.toLowerCase());
+    return hit ? { preset: hit[0], level } : { custom: a };
+}
+
+/** The accent tag of the character who says this line ('' when none is set). */
+function accentOf(line) {
+    return cleanAccent(findCastEntry(line?.speaker)?.accent);
+}
+
+/** Delivery tags for a spoken line, in order: thought tag, the character's accent, the character's "always" tags, the line's own tag. */
 function deliveryTags(line) {
     const s = getSettings();
     const tags = [];
     if (line.type === 'thought' && s.thoughtTag?.trim()) tags.push(s.thoughtTag.trim());
+    const accent = accentOf(line);
+    if (accent && !tags.includes(accent)) tags.push(accent);
     const always = String(findCastEntry(line.speaker)?.alwaysTags ?? '').split(',').map(t => t.trim().replace(/^\[|\]$/g, '')).filter(Boolean);
     for (const t of always) if (!tags.includes(t)) tags.push(t);
     const shaped = shapeTag(line.tag, line);
@@ -1782,8 +1826,12 @@ function buildTtsText(line, voiceId = '') {
     const provider = providerOf(voiceId);
     if (line.type !== 'sfx' && provider === 'gemini') {
         // Gemini takes the direction in plain words in front of the line
-        const tags = s.useTags ? deliveryTags(line) : [];
-        return tags.length ? `Say this in ${/^[aeiou]/i.test(tags[0]) ? 'an' : 'a'} ${tags.join(', ')} voice: ${line.text}` : line.text;
+        const accent = s.useTags ? accentOf(line) : '';
+        const tags = s.useTags ? deliveryTags(line).filter(t => t !== accent) : [];
+        const how = [];
+        if (accent) how.push(`with ${/^[aeiou]/i.test(accent) ? 'an' : 'a'} ${accent}`);
+        if (tags.length) how.push(`in ${/^[aeiou]/i.test(tags[0]) ? 'an' : 'a'} ${tags.join(', ')} voice`);
+        return how.length ? `Say this ${how.join(', ')}: ${line.text}` : line.text;
     }
     if (line.type !== 'sfx' && provider === 'minimax') return line.text; // no acting directions through this route
     if (line.type === 'sfx') {
@@ -1798,7 +1846,9 @@ function buildTtsText(line, voiceId = '') {
     if (!s.useTags || !modelInfo(s.model).tags) return line.text;
     const tags = [];
     if (line.type === 'thought' && s.thoughtTag?.trim()) tags.push(s.thoughtTag.trim());
-    // the character's "always" tags (speech style), then the line's emotion tag
+    // the character's accent and "always" tags (speech style), then the line's emotion tag
+    const accent = accentOf(line);
+    if (accent && !tags.includes(accent)) tags.push(accent);
     const always = String(findCastEntry(line.speaker)?.alwaysTags ?? '').split(',').map(t => t.trim().replace(/^\[|\]$/g, '')).filter(Boolean);
     for (const t of always) if (!tags.includes(t)) tags.push(t);
     const shaped = shapeTag(line.tag, line);
@@ -5231,6 +5281,19 @@ function castAdvHtml() {
                 </select>
                 <span class="vc_hint vc_cast_range_hint"></span>
             </div>
+            <div class="vc_row">
+                <label>억양</label>
+                <select class="vc_field vc_cast_accent" style="width:auto">
+                    <option value="">없음</option>
+                    ${ACCENTS.map(([tag, ko]) => `<option value="${tag}">${ko} · ${tag.replace(/ accent$/, '')}</option>`).join('')}
+                    <option value="__custom__">✏️ 직접 입력</option>
+                </select>
+                <select class="vc_field vc_cast_accent_level" style="width:auto; display:none" title="억양을 얼마나 진하게 낼지">
+                    ${Object.entries(ACCENT_LEVELS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}
+                </select>
+                <input type="text" class="vc_field vc_cast_accent_custom" style="flex:1 1 170px; min-width:0; width:auto; display:none" placeholder="예: thick Welsh accent" />
+            </div>
+            <div class="vc_hint vc_cast_accent_hint"></div>
             <input type="text" class="vc_field vc_cast_always" placeholder="항상 붙일 태그 (영어, 쉼표로) 예: soft-spoken, slow drawl" title="이 캐릭터 대사마다 [태그]로 붙어서 말투를 일정하게 잡아줘요. v3/v4 전용. 1~2개 추천." />
             <input type="text" class="vc_field vc_cast_note" placeholder="연기 메모 (선택) 예: 화나도 목소리 안 높임, 말끝을 흐림" />
             <label>형광펜 색</label>
@@ -5250,6 +5313,24 @@ function castAdvHtml() {
         </div>`;
 }
 
+/** Show a stored accent in the three accent controls (list, strength, typed). */
+function fillCastAccent($row, value, voiceId = '') {
+    const a = splitAccent(value);
+    const custom = a.custom !== undefined;
+    $row.find('.vc_cast_accent').val(custom ? '__custom__' : a.preset);
+    $row.find('.vc_cast_accent_level').val(custom ? '' : a.level).toggle(!custom && !!a.preset);
+    $row.find('.vc_cast_accent_custom').val(custom ? a.custom : '').toggle(custom);
+    const g = getSettings();
+    const set = custom ? !!a.custom : !!a.preset;
+    const provider = providerOf(voiceId);
+    let hint = '';
+    if (set && !g.useTags) hint = '⚠️ "감정 태그로 연기시키기"가 꺼져 있어서 억양이 안 붙어요. (🎬 연기 탭)';
+    else if (set && provider === 'minimax') hint = '⚠️ MiniMax 목소리에는 억양 지시가 안 들어가요.';
+    else if (set && provider !== 'gemini' && !modelInfo(g.model).tags) hint = '⚠️ 지금 고른 일레븐랩스 모델은 태그를 못 읽어서 억양이 안 먹혀요. v3 · v4에서 돼요.';
+    else if (set) hint = '이 캐릭터 대사마다 억양 태그가 붙어요. 새로 만드는 음성부터 적용되고, 목소리에 따라 잘 나는 정도가 달라요.';
+    $row.find('.vc_cast_accent_hint').text(hint).toggle(!!hint);
+}
+
 function fillCastAdv($row, entry) {
     const g = getSettings();
     const stab = entry.stability ?? null;
@@ -5263,6 +5344,7 @@ function fillCastAdv($row, entry) {
     $row.find('.vc_cast_range_hint').text(entry.range ? '' : `지금 ${rangeFor(entry)} · ${RANGE_LABELS[rangeFor(entry)]}`);
     $row.find('.vc_cast_note').val(entry.actingNote ?? '');
     $row.find('.vc_cast_always').val(entry.alwaysTags ?? '');
+    fillCastAccent($row, entry.accent, entry.voiceId);
     syncColorPicker($row, /^#[0-9a-f]{6}$/i.test(entry.color ?? '') ? entry.color : '');
     const vol = entry.volume ?? null;
     $row.find('.vc_cast_vol').val(vol ?? 1);
@@ -5323,7 +5405,7 @@ function renderCastList() {
         }
         list.forEach((entry, i) => {
             const moveTitle = scope === 'bot' ? '공통 캐스트로 옮기기 (모든 깡통에 적용)' : '이 깡통 캐스트로 옮기기';
-            const hasCustom = ['stability', 'similarity', 'volume', 'rate', 'temper', 'range', 'actingNote', 'alwaysTags', 'color'].some(k => (entry[k] ?? '') !== '');
+            const hasCustom = ['stability', 'similarity', 'volume', 'rate', 'temper', 'range', 'actingNote', 'alwaysTags', 'accent', 'color'].some(k => (entry[k] ?? '') !== '');
             const $row = $(`
                 <div class="vc_cast_row" data-index="${i}" data-scope="${scope}">
                     <input type="text" class="vc_field vc_cast_names" placeholder="이름, 별명 (쉼표로 구분)" />
@@ -5334,7 +5416,7 @@ function renderCastList() {
                     </select>
                     <select class="vc_field vc_cast_voice">${voiceOptionsHtml(entry.voiceId)}</select>
                     <div class="vc_cast_btns">
-                        <div class="vc_cast_adv_toggle fa-solid fa-sliders ${hasCustom ? 'vc_custom' : ''}" title="이 캐릭터만 따로 설정 (성격 / 형광펜 / 음량 / 속도 / Stability / Similarity)"></div>
+                        <div class="vc_cast_adv_toggle fa-solid fa-sliders ${hasCustom ? 'vc_custom' : ''}" title="이 캐릭터만 따로 설정 (성격 / 억양 / 형광펜 / 음량 / 속도 / Stability / Similarity)"></div>
                         ${scope === 'global' && !bot ? '' : `<div class="vc_cast_move fa-solid ${scope === 'bot' ? 'fa-globe' : 'fa-user-tag'}" title="${moveTitle}"></div>`}
                         <div class="vc_cast_delete fa-solid fa-trash-can" title="삭제"></div>
                     </div>
@@ -7010,6 +7092,31 @@ function bindCastAdvHandlers($root) {
             save();
             renderCastList();
         })
+        .on('change', '.vc_cast_accent, .vc_cast_accent_level, .vc_cast_accent_custom', function () {
+            const { list, i } = rowRef(this);
+            if (!list?.[i]) return;
+            const $adv = $(this).closest('.vc_cast_adv');
+            const pick = String($adv.find('.vc_cast_accent').val() ?? '');
+            let v = '';
+            if (pick === '__custom__') {
+                v = cleanAccent($adv.find('.vc_cast_accent_custom').val());
+                const known = splitAccent(v); // a listed accent typed by hand is stored in its listed spelling
+                if (known.preset) v = `${known.level ? known.level + ' ' : ''}${known.preset}`;
+            } else if (pick) {
+                const level = String($adv.find('.vc_cast_accent_level').val() ?? '');
+                v = `${ACCENT_LEVELS[level] !== undefined && level ? level + ' ' : ''}${pick}`;
+            }
+            if (v) list[i].accent = v; else delete list[i].accent;
+            save();
+            // keep "직접 입력" open while its box is still empty
+            if (pick === '__custom__' && !v) {
+                $adv.find('.vc_cast_accent_level').hide();
+                $adv.find('.vc_cast_accent_custom').show().trigger('focus');
+                $adv.find('.vc_cast_accent_hint').hide();
+            } else {
+                fillCastAccent($adv, v, list[i].voiceId);
+            }
+        })
         .on('change', '.vc_cast_always', function () {
             const { list, i } = rowRef(this);
             if (!list?.[i]) return;
@@ -7081,6 +7188,7 @@ function bindCastAdvHandlers($root) {
             delete list[i].range;
             delete list[i].actingNote;
             delete list[i].alwaysTags;
+            delete list[i].accent;
             delete list[i].color;
             save();
             renderCastList();
@@ -7233,6 +7341,7 @@ function apiCastEntry(e, scope, botKey) {
         voiceId: e.voiceId || '',
         voiceName: e.voiceId ? voiceName(e.voiceId) : '',
         alwaysTags: String(e.alwaysTags ?? '').split(',').map(t => t.trim().replace(/^\[|\]$/g, '')).filter(Boolean),
+        accent: cleanAccent(e.accent),
         actingNote: String(e.actingNote ?? ''),
         isUser: !!e.autoUser || names.some(n => n === SillyTavern.getContext().name1),
         scope,
