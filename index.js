@@ -90,6 +90,7 @@ const defaultSettings = Object.freeze({
     bgmAutoLog: [0, 0],      // [day, pieces made that day]
     bgmVolume: 0.25,         // how loud that music plays (the other loops play at 0.3)
     directLines: [],         // 🎙️ 대사 스튜디오: [{ who, text }] — who is "c:<character>" or "v:<voice id>"
+    song: null,              // 🎤 노래 공장: what was typed and chosen last (the audio itself is kept in memory only)
     sfxGenSeconds: 3,        // length asked for a one-off sound from the sound-effect model (0 = let the model decide, which costs more)
     sfxEngine: true,         // with the MultiCast Sound server plugin: missing sounds come from the sound-effect model, not a voice
     soundPluginSeen: false,  // the plugin answered once → look for it again at every start (no request is made before that)
@@ -2577,7 +2578,7 @@ const SOUND_PLUGIN = '/api/plugins/multicast-sound';
 const SFXGEN_VOICE = 'sfxgen:model'; // stands in for a voice id on sound lines made by the sound-effect model
 const SFXGEN_LOOP_SECONDS = 12;
 const MUSICGEN_VOICE = 'musicgen:model'; // stands in for a voice id on music made by the music model
-const soundPlugin = { state: 'unknown', version: '', key: false, features: [] }; // unknown | ready | none
+const soundPlugin = { state: 'unknown', version: '', key: false, hf: false, features: [] }; // unknown | ready | none
 let musicGenLast = null; // { text, cost } of the music made last
 let sfxGenLast = null; // { text, cost } of the sound made last — the credits ElevenLabs reported for it
 
@@ -2592,7 +2593,7 @@ async function probeSoundPlugin() {
         const response = await fetch(`${SOUND_PLUGIN}/probe`, { method: 'POST', headers: getRequestHeaders(), body: '{}' });
         const json = response.ok ? await response.json() : null;
         if (json?.ok && Array.isArray(json.features) && json.features.includes('sfx')) {
-            Object.assign(soundPlugin, { state: 'ready', version: String(json.version ?? ''), key: !!json.key, features: json.features.map(String) });
+            Object.assign(soundPlugin, { state: 'ready', version: String(json.version ?? ''), key: !!json.key, hf: !!json.hf, features: json.features.map(String) });
         } else {
             Object.assign(soundPlugin, { state: 'none', version: '', key: false });
         }
@@ -2620,6 +2621,7 @@ function syncSoundPluginUI() {
     $status.text(text);
     $('#voice_cast_sfxgen_block').toggle(soundPlugin.state === 'ready');
     syncBgmMaker();
+    songSync();
 }
 
 /** What is sent for a sound line: its name, plus how it should be made ("~loop", "~4s"). */
@@ -5674,6 +5676,7 @@ function renderVoiceSelects() {
     $('#voice_cast_sfx_voice').html(voiceOptionsHtml(s.sfxVoiceId));
     const keep = $('#voice_cast_preview_voice').val();
     $('#voice_cast_preview_voice').html(voiceOptionsHtml(keep || '').replace('<option value="">(없음)</option>', '<option value="">목소리를 골라 샘플 듣기</option>'));
+    songFillVoices();
     renderCastList();
 }
 
@@ -6633,6 +6636,773 @@ function setInlineTags(on) {
     toastr.info(on ? '🚀 기다림 없이 바로 듣기 켬 (새로 받는 답변부터)' : '🚀 기다림 없이 바로 듣기 끔', 'MultiCast TTS', { timeOut: 1800 });
 }
 
+// --- 🎤 노래 공장 -----------------------------------------------------------------
+// A song is made by the music model (or brought in as a file), split into vocals and backing, the vocals are re-sung
+// in a chosen voice by a singing voice conversion service, and the result is laid back over the backing. Each step
+// keeps what it made, so a later step that fails can be tried again without paying for the earlier ones.
+const SONG_LENGTHS = [30, 60, 120];
+const SONG_SOURCES = ['make', 'song', 'parts'];
+const SONG_PITCHES = [[-24, '두 옥타브 아래'], [-12, '한 옥타브 아래'], [0, '그대로'], [12, '한 옥타브 위'], [24, '두 옥타브 위']];
+const SONG_CREDITS_PER_SECOND = 22.5; // the song (15 a second) plus splitting it in two (half of that)
+// what the server plugin accepts, checked here first so a large file is not sent for nothing
+const SONG_SEND_MAX_MB = { song: 30, vocal: 40, sample: 10 };
+// what may be picked: a song or a video is cut down in the browser first, so it may be far larger than what is sent
+const SONG_FILE_MAX_MB = { songFile: 300, vocalFile: 300, backingFile: 300, sampleFile: 10 };
+const SONG_CUTS = [30, 60, 120, 0]; // seconds taken from a file that was brought in (0 = all of it)
+// read aloud once per voice as the sample of that voice (about 20 seconds); kept in the saved audio afterwards.
+// The wording moves up and down and holds its vowels, so the sample shows more of the voice than a flat reading would.
+const SONG_SAMPLES = {
+    ko: '와아, 정말이야? 그게 진짜라고? 아니, 잠깐만. 다시 한 번 천천히 말해 줘. 음… 그렇구나. 솔직히 조금 놀랐어. 그래도 괜찮아, 걱정하지 마. 우리 같이 해 보자! 분명히 잘 될 거야. 자, 이제 가 볼까? 하나, 둘, 셋!',
+    en: 'Whoa, really? Is that actually true? No, wait. Say that again, slowly. Hmm… I see. Honestly, I am a little surprised. But it is all right, do not worry. Let us do it together! I am sure it will go well. So, shall we go? One, two, three!',
+    ja: 'ええっ、本当に？それ、本当なの？いや、ちょっと待って。もう一度、ゆっくり言ってくれる？うーん…なるほどね。正直、少し驚いたよ。でも大丈夫、心配しないで。一緒にやってみよう！きっとうまくいくよ。さあ、行こうか。いち、にの、さん！',
+};
+const SONG_SAMPLE_STABILITY = 0.35; // a little looser than usual, for more movement in the voice
+const SONG_SAMPLE_SECONDS = 25; // the conversion service listens to this much of a sample and no more
+const SONG_STEPS = 50; // more steps: a cleaner voice, a longer wait
+const SONG_KEEP_MAX = 30;
+const SONG_RANGES = {
+    m: { low: 'deep low baritone male vocal, low register', mid: 'male lead vocal, mid register', high: 'high tenor male vocal' },
+    f: { low: 'low alto female vocal, low register', mid: 'female lead vocal, mid register', high: 'high soprano female vocal' },
+};
+const song = {
+    busy: false, music: null, musicSig: '', vocals: null, backing: null, sung: null, sungSig: '', mix: null, url: '', spent: 0, keepId: '',
+    songFile: null, vocalFile: null, backingFile: null, sampleFile: null, // files picked by the user (gone when the page is reloaded)
+};
+
+function songSettings() {
+    const s = getSettings();
+    if (!s.song || typeof s.song !== 'object') s.song = {};
+    const o = s.song;
+    if (!SONG_SOURCES.includes(o.source)) o.source = 'make';
+    if (typeof o.prompt !== 'string') o.prompt = '';
+    if (typeof o.lyrics !== 'string') o.lyrics = '';
+    if (!SONG_LENGTHS.includes(Number(o.secs))) o.secs = 30;
+    if (typeof o.voice !== 'string') o.voice = '';
+    if (o.gender !== 'm' && o.gender !== 'f') o.gender = 'f';
+    if (!['low', 'mid', 'high'].includes(o.range)) o.range = 'low';
+    if (!SONG_PITCHES.some(p => p[0] === Number(o.pitch))) o.pitch = 0;
+    if (o.sample !== 'file') o.sample = 'auto';
+    if (!Object.hasOwn(SONG_SAMPLES, o.lang)) o.lang = 'ko';
+    if (typeof o.space !== 'string') o.space = '';
+    if (!(Number(o.vocal) >= 0.4 && Number(o.vocal) <= 2)) o.vocal = 1;
+    if (!(Number(o.reverb) >= 0 && Number(o.reverb) <= 1)) o.reverb = 0.3;
+    if (typeof o.polish !== 'boolean') o.polish = true;
+    if (!SONG_CUTS.includes(Number(o.cutLen))) o.cutLen = 30;
+    if (!(Number(o.cutStart) >= 0)) o.cutStart = 0;
+    if (typeof o.double !== 'boolean') o.double = false;
+    return o;
+}
+
+/** The voice menu of this tab; filled again whenever the voice list arrives or changes. */
+function songFillVoices() {
+    $('#voice_cast_song_voice').html(voiceOptionsHtml(songSettings().voice).replace('(없음)', '(목소리를 골라 주세요)'));
+}
+
+function songPluginReady() {
+    return soundPlugin.state === 'ready' && soundPlugin.key && soundPlugin.features.includes('stems') && soundPlugin.features.includes('sing');
+}
+
+function songStatus(text) {
+    $('#voice_cast_song_status').text(text ?? '');
+}
+
+const songFileId = (f) => (f ? `${f.name}:${f.size}:${f.lastModified ?? 0}` : '');
+
+/** What the song in hand was made from; a different answer means the earlier steps have to run again. */
+function songMusicSig(o) {
+    if (o.source === 'song') return `song|${songFileId(song.songFile)}|${o.cutStart}|${o.cutLen}`;
+    if (o.source === 'parts') return `parts|${songFileId(song.vocalFile)}|${songFileId(song.backingFile)}|${o.cutStart}|${o.cutLen}`;
+    return ['make', o.prompt.trim(), o.lyrics.trim(), o.secs, o.gender, o.range].join('|');
+}
+
+/** Why the song cannot be started yet ('' when it can). */
+function songMissing(o) {
+    if (o.source === 'make' && !o.prompt.trim()) return '어떤 노래인지 영어로 적어 주세요.';
+    if (o.source === 'song' && !song.songFile) return '노래 파일을 골라 주세요.';
+    if (o.source === 'parts' && (!song.vocalFile || !song.backingFile)) return '보컬 파일과 반주 파일을 둘 다 골라 주세요.';
+    if (o.sample === 'file' && !song.sampleFile) return '샘플 파일을 골라 주세요.';
+    if (o.sample !== 'file' && !o.voice) return '목소리를 골라 주세요.';
+    return '';
+}
+
+function songSync() {
+    if (!$('#voice_cast_song_form').length) return;
+    const o = songSettings();
+    const ready = songPluginReady();
+    const need = !ready
+        ? (soundPlugin.state === 'ready' && soundPlugin.key
+            ? `지금 켜져 있는 서버 플러그인(v${soundPlugin.version})은 노래 공장을 아직 못 돌려요. 플러그인을 1.2.0 이상으로 업데이트하고 실리태번 서버를 껐다 켠 뒤, 연결 확인을 눌러 주세요.`
+            : soundPlugin.state === 'ready'
+                ? '실리태번에 저장된 ElevenLabs 키가 없어요. 🔑 시작하기에서 키를 넣어 주세요.'
+                : 'MultiCast Sound 서버 플러그인(1.2.0 이상)이 필요해요. 깔았다면 연결 확인을 눌러 주세요.')
+        : !soundPlugin.hf
+            ? '✅ 키 없이 맛보기로 쓸 수 있어요 (하루 1~2곡쯤, 줄이 길 수 있어요). 무료 Hugging Face 키(Access Token, Read)를 넣으면 더 많이, 더 빨리 돼요.'
+            : '✅ 준비됐어요.';
+    $('#voice_cast_song_need').text(need);
+    $('#voice_cast_song_form').toggleClass('vc_disabled_block', !ready);
+    $('#voice_cast_song_src_make').toggle(o.source === 'make');
+    $('#voice_cast_song_src_song').toggle(o.source === 'song');
+    $('#voice_cast_song_src_parts').toggle(o.source === 'parts');
+    $('#voice_cast_song_src_hint').text(o.source === 'song'
+        ? '보컬이 들어 있는 노래 파일이나 영상 파일을 골라요. 아래에서 쓸 부분만 잘라 낼 수 있어요. 사용 권한이 있는 노래만 써 주세요.'
+        : o.source === 'parts'
+            ? '이미 나눠 둔 보컬과 반주를 골라요. 둘의 길이와 시작점이 같아야 박자가 맞아요. 사용 권한이 있는 노래만 써 주세요.'
+            : '');
+    $('#voice_cast_song_cut').toggle(o.source !== 'make');
+    const heard = o.source === 'song' ? song.songFile : o.source === 'parts' ? song.vocalFile : null;
+    const player = $('#voice_cast_song_preview')[0];
+    if (player && player._vcFile !== heard) { // only when the file changes, so listening is not interrupted
+        if (player._vcUrl) URL.revokeObjectURL(player._vcUrl);
+        player._vcFile = heard;
+        player._vcUrl = heard ? URL.createObjectURL(heard) : '';
+        if (heard) player.src = player._vcUrl; else player.removeAttribute('src');
+        player.load();
+    }
+    if (player) player.hidden = !heard;
+    $('#voice_cast_song_lang_row').toggle(o.sample !== 'file');
+    $('#voice_cast_song_file_row').toggle(o.sample === 'file');
+    $('.vc_song_pick_name').each(function () { $(this).text(song[this.dataset.slot]?.name ?? ''); });
+    const have = (!!song.music || (!!song.vocals && !!song.backing)) && song.musicSig === songMusicSig(o);
+    $('#voice_cast_song_cost').text(o.source === 'parts'
+        ? '이 방법은 ElevenLabs 크레딧을 쓰지 않아요 (목소리 샘플을 자동으로 만들 때만 조금 써요).'
+        : have
+            ? '이 노래는 이미 준비해 뒀어요. 목소리 · 음높이만 바꿔서 다시 만들면 ElevenLabs 크레딧을 더 쓰지 않아요.'
+            : o.source === 'song'
+                ? (o.cutLen ? `보컬과 반주를 나눌 때 ElevenLabs 크레딧을 약 ${Math.round(o.cutLen * 7.5).toLocaleString()} 써요.` : '보컬과 반주를 나눌 때 ElevenLabs 크레딧을 써요 (길이에 따라, 30초에 약 225).')
+                : `만들면 ElevenLabs 크레딧을 약 ${Math.round(o.secs * SONG_CREDITS_PER_SECOND).toLocaleString()} 써요 (노래 + 보컬 분리)${o.sample === 'auto' ? ', 목소리 샘플은 목소리마다 처음 한 번만 조금 더 들어요' : ''}.`);
+    $('#voice_cast_song_new').toggle(o.source === 'make').toggleClass('vc_disabled', !song.music);
+}
+
+/** What the music model is asked for: the mood, who sings, and the lyrics when there are any. */
+function songMusicPrompt(o) {
+    const who = SONG_RANGES[o.gender]?.[o.range] ?? SONG_RANGES.f.low;
+    const lyrics = o.lyrics.trim();
+    // one plain voice with nothing sung behind it is what the conversion follows best
+    return `${o.prompt.trim()}, ${who}, solo lead vocal only, no backing vocals, no harmonies, narrow vocal range, plain intimate singing, clear dry vocal${lyrics ? `\nLyrics:\n${lyrics}` : ''}`;
+}
+
+function songBlobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).replace(/^data:[^,]*,/, ''));
+        reader.onerror = () => reject(new Error('파일을 읽지 못했어요.'));
+        reader.readAsDataURL(blob);
+    });
+}
+
+function songBase64ToBlob(text, type) {
+    const bin = atob(String(text ?? ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type });
+}
+
+async function songPost(route, body, what) {
+    const { getRequestHeaders } = SillyTavern.getContext();
+    const response = await fetch(`${SOUND_PLUGIN}${route}`, { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify(body) });
+    if (response.ok) return response;
+    let info = {};
+    try { info = await response.json(); } catch { /* not JSON */ }
+    const detail = String(info?.error ?? '').slice(0, 200);
+    const hint = response.status === 404 ? ' MultiCast Sound 플러그인을 1.2.0 이상으로 업데이트해 주세요.'
+        : info?.quota ? (soundPlugin.hf
+            ? ' Hugging Face의 오늘 사용량을 다 썼어요. 준비해 둔 노래는 남아 있으니, 내일 만들기를 다시 누르면 여기서부터 이어서 해요.'
+            : ' 키 없이 쓸 수 있는 오늘 몫을 다 썼어요. 무료 Hugging Face 키를 넣고 만들기를 다시 누르면 여기서부터 이어서 해요.')
+        : response.status === 429 ? ' 다른 곡을 만드는 중이에요. 끝난 뒤에 다시 눌러 주세요.'
+        // without a key the service often turns a request away without saying why
+        : route === '/sing' && !soundPlugin.hf ? ' 키 없이 쓸 수 있는 오늘 몫이 끝났을 수 있어요. 무료 Hugging Face 키를 넣고 만들기를 다시 누르면 여기서부터 이어서 해요.'
+        : response.status === 401 || response.status === 403 ? ' 키를 확인해 주세요.'
+        : response.status === 402 ? ' 크레딧이 모자라거나 요금제에서 안 되는 기능이에요.'
+        : response.status === 413 ? ' 파일이 너무 커요. 더 짧거나 작은 파일로 해 보세요.'
+        : response.status === 504 ? ' 너무 오래 걸렸어요. 더 짧은 곡으로 해 보세요.'
+        : info?.suggestion ? ` 이렇게 바꿔 보세요: ${String(info.suggestion).slice(0, 300)}`
+        : '';
+    throw new Error(`${what} 실패 (HTTP ${response.status}).${detail ? ` ${detail}` : ''}${hint}`);
+}
+
+/** The sample of the chosen voice: the user's own file, or a short passage read by that voice. */
+async function songSample(o) {
+    if (o.sample === 'file') {
+        if (!song.sampleFile) throw new Error('샘플 파일을 골라 주세요.');
+        return songTighten(song.sampleFile);
+    }
+    if (!o.voice) throw new Error('목소리를 골라 주세요.');
+    const made = await synthesize(SONG_SAMPLES[o.lang] ?? SONG_SAMPLES.ko, o.voice, { stability: SONG_SAMPLE_STABILITY });
+    if (!made?.url) throw new Error('목소리 샘플을 만들지 못했어요.');
+    return songTighten(await (await fetch(made.url)).blob());
+}
+
+/**
+ * A voice sample with its pauses closed up and cut to what the conversion service listens to, so those seconds
+ * are filled with voice. Returned as it was when it cannot be read or nearly nothing would be left.
+ */
+async function songTighten(blob) {
+    try {
+        const OAC = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+        const SR = 44100;
+        const audio = await new OAC(1, 1, SR).decodeAudioData(await blob.arrayBuffer());
+        const n = audio.length;
+        const mono = new Float32Array(n);
+        for (let c = 0; c < audio.numberOfChannels; c++) {
+            const d = audio.getChannelData(c);
+            for (let i = 0; i < n; i++) mono[i] += d[i] / audio.numberOfChannels;
+        }
+        const FRAME = Math.floor(SR * 0.02);
+        const frames = Math.floor(n / FRAME);
+        const loud = new Float32Array(frames);
+        let top = 0;
+        for (let f = 0; f < frames; f++) {
+            let sum = 0;
+            for (let i = f * FRAME; i < (f + 1) * FRAME; i++) sum += mono[i] * mono[i];
+            loud[f] = Math.sqrt(sum / FRAME);
+            if (loud[f] > top) top = loud[f];
+        }
+        const floor = Math.max(0.003, top * 0.04);
+        const KEEP = 6; // frames of each pause that stay (0.12 s): enough to still sound like speech
+        const limit = SONG_SAMPLE_SECONDS * SR;
+        const out = new Float32Array(Math.min(n, limit));
+        let at = 0;
+        let quiet = 0;
+        for (let f = 0; f < frames && at + FRAME <= out.length; f++) {
+            quiet = loud[f] < floor ? quiet + 1 : 0;
+            if (quiet > KEEP) continue;
+            out.set(mono.subarray(f * FRAME, (f + 1) * FRAME), at);
+            at += FRAME;
+        }
+        if (at < SR * 3) return blob;
+        return encodeWavMono(out.subarray(0, at), SR);
+    } catch (e) {
+        console.warn(LOG, 'voice sample used as it is', e);
+        return blob;
+    }
+}
+
+// --- kept between visits: the songs that were finished, and the one being worked on ---
+let songDb = null;
+
+function songStore() {
+    if (songDb) return songDb;
+    const lf = SillyTavern.libs?.localforage ?? globalThis.localforage;
+    if (!lf) return null;
+    songDb = lf.createInstance({ name: 'SillyTavern_VoiceCast_Songs', storeName: 'songs' });
+    return songDb;
+}
+
+const SONG_WIP_PARTS = ['music', 'vocals', 'backing', 'sung'];
+const SONG_WIP_MAX_MB = 60; // a larger piece is simply not kept (the step runs again after a reload)
+
+/** Remember where the song being worked on has got to, so a reload does not cost the credits again. */
+async function songWipSave(...parts) {
+    try {
+        const st = songStore();
+        if (!st) return;
+        for (const part of parts) {
+            const blob = song[part];
+            if (blob && blob.size <= SONG_WIP_MAX_MB * 1024 * 1024) await st.setItem(`wip:${part}`, blob);
+            else await st.removeItem(`wip:${part}`);
+        }
+        songSettings().wip = { musicSig: song.musicSig, sungSig: song.sungSig, spent: song.spent, keepId: song.keepId };
+        save();
+    } catch (e) {
+        console.warn(LOG, 'song in progress not kept', e);
+    }
+}
+
+async function songWipLoad() {
+    try {
+        const o = songSettings();
+        const st = songStore();
+        if (!st || !o.wip || song.busy) return;
+        for (const part of SONG_WIP_PARTS) {
+            const blob = await st.getItem(`wip:${part}`);
+            song[part] = blob instanceof Blob ? blob : null;
+        }
+        if (!song.music && !(song.vocals && song.backing)) return;
+        Object.assign(song, {
+            musicSig: String(o.wip.musicSig ?? ''),
+            sungSig: song.sung ? String(o.wip.sungSig ?? '') : '',
+            spent: Number(o.wip.spent) || 0,
+            keepId: String(o.wip.keepId ?? ''),
+        });
+        songSync();
+        if (song.sung && song.backing) await songShow(o, { keep: false });
+    } catch (e) {
+        console.warn(LOG, 'song in progress not restored', e);
+    }
+}
+
+/** A name for the list: what the song is, and whose voice sings it. */
+function songKeepName(o) {
+    const voice = o.sample === 'file' ? String(song.sampleFile?.name ?? '').replace(/\.[^.]+$/, '') : (voiceList.find(v => v.id === o.voice)?.name ?? '');
+    return `${songTitle(o).slice(0, 40)}${voice ? ` · ${voice.slice(0, 24)}` : ''}`;
+}
+
+/** Put the finished song into "만든 노래" (or replace it there, when only the mix was changed). */
+async function songKeepSave(o) {
+    try {
+        const st = songStore();
+        if (!st || !song.mix) return;
+        const s = getSettings();
+        if (!Array.isArray(s.songs)) s.songs = [];
+        if (!song.keepId || !s.songs.some(x => x.id === song.keepId)) {
+            song.keepId = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+            s.songs.unshift({ id: song.keepId, name: songKeepName(o), at: Date.now() });
+            for (const old of s.songs.splice(SONG_KEEP_MAX)) await st.removeItem(`kept:${old.id}`);
+        }
+        await st.setItem(`kept:${song.keepId}`, song.mix);
+        if (o.wip) o.wip.keepId = song.keepId;
+        save();
+        renderSongKept();
+    } catch (e) {
+        console.warn(LOG, 'finished song not kept', e);
+        songStatus('⚠️ 완성된 곡을 자동으로 보관하지 못했어요. "파일로 받기"로 저장해 주세요.');
+    }
+}
+
+function renderSongKept() {
+    const $list = $('#voice_cast_song_kept');
+    if (!$list.length) return;
+    const list = Array.isArray(getSettings().songs) ? getSettings().songs : [];
+    if (!list.length) { $list.html('<div class="vc_hint vc_sub">아직 만든 노래가 없어요.</div>'); return; }
+    $list.html(list.map(x => `
+        <div class="vc_song_kept_row" data-id="${escapeHtml(x.id)}">
+            <span class="vc_song_kept_name" title="${escapeHtml(x.name)}">${escapeHtml(x.name)}<small> · ${escapeHtml(new Date(Number(x.at) || 0).toLocaleDateString())}</small></span>
+            <div class="vc_btn vc_song_kept_play" role="button" tabindex="0" title="듣기"><i class="fa-solid fa-play"></i></div>
+            <div class="vc_btn vc_song_kept_dl" role="button" tabindex="0" title="파일로 받기"><i class="fa-solid fa-download"></i></div>
+            <div class="vc_btn vc_song_kept_del" role="button" tabindex="0" title="지우기"><i class="fa-solid fa-trash-can"></i></div>
+        </div>`).join(''));
+}
+
+const songClock = (seconds) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+/** "1:23", "83" or "1:02:03" → seconds (anything else → 0). */
+function songSeconds(text) {
+    const parts = String(text ?? '').trim().split(':').map(p => Number(p.trim()));
+    if (!parts.length || parts.length > 3 || parts.some(p => !Number.isFinite(p) || p < 0)) return 0;
+    return Math.floor(parts.reduce((total, p) => total * 60 + p, 0));
+}
+
+/**
+ * The part of a brought-in file that is used. An audio file used whole goes on as it is; anything cut, and any
+ * video, is decoded here and handed on as a WAV of just that part — so a long video never has to be uploaded.
+ */
+async function songCut(file, o) {
+    const video = /^video\//i.test(file.type) || /\.(mp4|mkv|mov|webm|avi|m4v)$/i.test(file.name);
+    if (!o.cutLen && !o.cutStart && !video) return file;
+    const OAC = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+    if (!OAC) throw new Error('이 브라우저에서는 파일을 자를 수 없어요.');
+    const SR = 44100;
+    let audio;
+    try {
+        audio = await new OAC(2, 1, SR).decodeAudioData(await file.arrayBuffer());
+    } catch {
+        throw new Error(`${file.name}: 이 파일의 소리를 읽지 못했어요. mp3 · wav · m4a · mp4 파일로 해 보세요.`);
+    }
+    const from = Math.round(Number(o.cutStart) * SR);
+    if (from >= audio.length - SR) throw new Error(`${file.name}: 시작점(${songClock(o.cutStart)})이 파일 길이(${songClock(audio.duration)})를 넘어요.`);
+    const to = o.cutLen ? Math.min(audio.length, from + o.cutLen * SR) : audio.length;
+    const fade = Math.min(Math.floor(SR * 0.01), Math.floor((to - from) / 2));
+    const channels = [];
+    for (let c = 0; c < Math.min(2, audio.numberOfChannels); c++) {
+        const part = audio.getChannelData(c).slice(from, to);
+        for (let i = 0; i < fade; i++) { // no click where the cut falls
+            part[i] *= i / fade;
+            part[part.length - 1 - i] *= i / fade;
+        }
+        channels.push(part);
+    }
+    return encodeWav(channels, SR);
+}
+
+function songRms(buf) {
+    const data = buf.getChannelData(0);
+    let sum = 0;
+    let n = 0;
+    for (let i = 0; i < data.length; i += 4) { // every fourth sample is plenty for a loudness estimate
+        const x = data[i];
+        if (Math.abs(x) > 0.003) { sum += x * x; n++; } // silence is left out, so a sparse vocal is not judged quiet
+    }
+    return n ? Math.sqrt(sum / n) : 0;
+}
+
+/**
+ * The converted voice, tidied before it is mixed: rumble cut, the harsh band eased, hard "s" sounds held down,
+ * and loud and quiet passages brought closer together. The level work is done on the samples here rather than
+ * with the browser's compressor, whose make-up gain and delay differ from one browser to the next.
+ * Returns a mono buffer of the same length; nothing is shifted in time.
+ */
+async function songPolish(voice, OAC, SR) {
+    const n = voice.length;
+    const render = async (input, build) => {
+        const ctx = new OAC(1, n, SR);
+        const src = ctx.createBufferSource();
+        if (input instanceof Float32Array) {
+            src.buffer = ctx.createBuffer(1, n, SR);
+            src.buffer.copyToChannel(input, 0);
+        } else {
+            src.buffer = input;
+        }
+        build(ctx, src).connect(ctx.destination);
+        src.start(0);
+        return (await ctx.startRendering()).getChannelData(0);
+    };
+    const filter = (ctx, type, freq, q, gain) => {
+        const f = ctx.createBiquadFilter();
+        f.type = type;
+        f.frequency.value = freq;
+        if (q !== undefined) f.Q.value = q;
+        if (gain !== undefined) f.gain.value = gain;
+        return f;
+    };
+    const FLAT = -3.01; // for these two filter types the browser reads Q in decibels; this value gives no bump at the corner
+    const tone = (ctx, src) => src.connect(filter(ctx, 'highpass', 90, FLAT)).connect(filter(ctx, 'peaking', 4000, 1.4, -2.5));
+    const full = await render(voice, tone);
+    // what lies above 5.5 kHz, where "s" sounds live. It is filtered once forwards and once backwards, which leaves it
+    // exactly in step with the full signal — so "full minus top" really is everything below, and the two add back up
+    const split = (ctx, src) => src.connect(filter(ctx, 'highpass', 5500, FLAT));
+    const top = (await render((await render(full, split)).slice().reverse(), split)).slice().reverse();
+
+    let sum = 0;
+    let count = 0;
+    for (let i = 0; i < n; i += 4) { const x = full[i]; if (Math.abs(x) > 0.003) { sum += x * x; count++; } }
+    const rms = count ? Math.sqrt(sum / count) : 0;
+    if (!(rms > 0)) return voice;
+    const db = (x) => 20 * Math.log10(x + 1e-9);
+    const coef = (seconds) => Math.exp(-1 / (seconds * SR));
+    const out = new Float32Array(n);
+
+    // 1) de-esser: the top is turned down only while it is loud compared with the voice as a whole
+    const sThreshold = db(rms) - 9;
+    const sAtk = coef(0.001);
+    const sRel = coef(0.06);
+    let env = 0;
+    for (let i = 0; i < n; i++) {
+        const a = Math.abs(top[i]);
+        env = a > env ? sAtk * env + (1 - sAtk) * a : sRel * env + (1 - sRel) * a;
+        const over = db(env) - sThreshold;
+        const cut = over > 0 ? Math.min(10, over * 0.75) : 0; // 4:1, at most 10 dB
+        out[i] = (full[i] - top[i]) + top[i] * Math.pow(10, -cut / 20);
+    }
+
+    // 2) leveller: passages louder than the voice's usual level are eased down (3:1, soft knee)
+    const cThreshold = db(rms) + 1;
+    const KNEE = 8;
+    const cAtk = coef(0.008);
+    const cRel = coef(0.2);
+    env = 0;
+    for (let i = 0; i < n; i++) {
+        const a = Math.abs(out[i]);
+        env = a > env ? cAtk * env + (1 - cAtk) * a : cRel * env + (1 - cRel) * a;
+        const over = db(env) - cThreshold;
+        let cut = 0;
+        if (over > KNEE / 2) cut = over * (2 / 3);
+        else if (over > -KNEE / 2) cut = ((over + KNEE / 2) ** 2 / (2 * KNEE)) * (2 / 3);
+        out[i] *= Math.pow(10, -Math.min(12, cut) / 20);
+    }
+
+    const ctx = new OAC(1, n, SR);
+    const buffer = ctx.createBuffer(1, n, SR);
+    buffer.copyToChannel(out, 0);
+    return buffer;
+}
+
+/** The sung vocal over the backing: levels matched, a little room on the voice. Returns a WAV. */
+async function songMix(o) {
+    const OAC = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+    if (!OAC) throw new Error('이 브라우저에서는 노래를 합칠 수 없어요.');
+    const SR = 44100;
+    const decoder = new OAC(2, 1, SR);
+    let voice = await decoder.decodeAudioData(await song.sung.arrayBuffer());
+    const backing = await decoder.decodeAudioData(await song.backing.arrayBuffer());
+    if (o.polish) {
+        try { voice = await songPolish(voice, OAC, SR); } catch (e) { console.warn(LOG, 'voice left as it is', e); }
+    }
+    const seconds = Math.max(voice.duration, backing.duration) + 1.5; // room for the tail of the reverb
+    const ctx = new OAC(2, Math.ceil(seconds * SR), SR);
+
+    const vRms = songRms(voice);
+    const bRms = songRms(backing);
+    // the voice sits a little above the backing; the slider moves it from there
+    const voiceGain = Math.min(8, Math.max(0.1, (vRms > 0 && bRms > 0 ? (bRms * 1.3) / vRms : 1) * Number(o.vocal)));
+
+    const b = ctx.createBufferSource();
+    b.buffer = backing;
+    b.connect(ctx.destination);
+    b.start(0);
+
+    const v = ctx.createBufferSource();
+    v.buffer = voice;
+    const low = ctx.createBiquadFilter();
+    low.type = 'highpass';
+    low.frequency.value = 90;
+    const dry = ctx.createGain();
+    dry.gain.value = voiceGain;
+    v.connect(low).connect(dry).connect(ctx.destination);
+
+    if (o.double && typeof ctx.createStereoPanner === 'function') {
+        // a thin copy on each side, a moment late and drifting slightly, the way a second take would
+        for (const [wait, rate, pan] of [[0.019, 0.31, -0.75], [0.027, 0.23, 0.75]]) {
+            const late = ctx.createDelay(0.1);
+            late.delayTime.value = wait;
+            const drift = ctx.createOscillator();
+            drift.frequency.value = rate;
+            const depth = ctx.createGain();
+            depth.gain.value = 0.0015;
+            drift.connect(depth).connect(late.delayTime);
+            drift.start(0);
+            const side = ctx.createStereoPanner();
+            side.pan.value = pan;
+            const thin = ctx.createGain();
+            thin.gain.value = voiceGain * 0.32;
+            low.connect(late).connect(side).connect(thin).connect(ctx.destination);
+        }
+    }
+
+    const amount = Number(o.reverb);
+    if (amount > 0) {
+        const len = Math.floor(SR * 1.3);
+        const impulse = ctx.createBuffer(2, len, SR);
+        let seed = 20240917;
+        const noise = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 2147483648 - 1; }; // same room every time
+        for (let c = 0; c < 2; c++) {
+            const d = impulse.getChannelData(c);
+            for (let i = 0; i < len; i++) d[i] = noise() * Math.pow(1 - i / len, 3.2);
+        }
+        const room = ctx.createConvolver();
+        room.buffer = impulse;
+        const thin = ctx.createBiquadFilter();
+        thin.type = 'highpass';
+        thin.frequency.value = 280;
+        const dull = ctx.createBiquadFilter();
+        dull.type = 'lowpass';
+        dull.frequency.value = 6000;
+        const wet = ctx.createGain();
+        wet.gain.value = voiceGain * amount * 0.55;
+        low.connect(thin).connect(dull).connect(room).connect(wet).connect(ctx.destination);
+    }
+    v.start(0);
+    const out = await ctx.startRendering();
+    return encodeWav([out.getChannelData(0), out.getChannelData(1)], SR);
+}
+
+async function songShow(o, { keep = true } = {}) {
+    song.mix = await songMix(o);
+    if (song.url) URL.revokeObjectURL(song.url);
+    song.url = URL.createObjectURL(song.mix);
+    const audio = $('#voice_cast_song_audio')[0];
+    if (audio) { audio.src = song.url; audio.load(); }
+    $('#voice_cast_song_result').prop('hidden', false);
+    if (keep) await songKeepSave(o);
+}
+
+async function songMake({ fresh = false } = {}) {
+    if (song.busy) return;
+    const o = songSettings();
+    if (!songPluginReady()) { songSync(); songStatus('아직 준비가 안 됐어요. 위의 안내를 확인해 주세요.'); return; }
+    const missing = songMissing(o);
+    if (missing) { songStatus(missing); return; }
+    song.busy = true;
+    $('#voice_cast_song_make, #voice_cast_song_new').addClass('vc_disabled');
+    try {
+        const sig = songMusicSig(o);
+        if (fresh || song.musicSig !== sig || (!song.music && !(song.vocals && song.backing))) {
+            Object.assign(song, { music: null, vocals: null, backing: null, sung: null, sungSig: '', spent: 0, musicSig: '', keepId: '' });
+            if (o.source === 'make') {
+                songStatus('🎵 1/4 노래를 만드는 중… (1~2분 걸려요)');
+                const response = await songPost('/music', { prompt: songMusicPrompt(o), seconds: o.secs, instrumental: false }, '노래 만들기');
+                const blob = await response.blob();
+                if (!blob.size) throw new Error('음악 모델이 빈 소리를 돌려줬어요.');
+                song.music = blob;
+                song.spent += Number(response.headers.get('X-Character-Cost')) || 0;
+            } else {
+                songStatus('✂️ 파일에서 쓸 부분을 꺼내는 중…');
+                const tooBig = (blob, mb) => {
+                    if (blob.size > mb * 1024 * 1024) throw new Error(`꺼낸 부분이 ${mb}MB보다 커요. "쓸 길이"를 더 짧게 골라 주세요${o.cutLen ? '' : ' ("전체"는 3분 안쪽의 mp3에 맞아요)'}.`);
+                    return blob;
+                };
+                if (o.source === 'song') {
+                    song.music = tooBig(await songCut(song.songFile, o), SONG_SEND_MAX_MB.song);
+                } else {
+                    song.vocals = tooBig(await songCut(song.vocalFile, o), SONG_SEND_MAX_MB.vocal);
+                    song.backing = await songCut(song.backingFile, o);
+                }
+            }
+            song.musicSig = sig;
+            await songWipSave(...SONG_WIP_PARTS);
+        }
+        if (!song.vocals || !song.backing) {
+            songStatus('✂️ 2/4 보컬과 반주를 나누는 중…');
+            const response = await songPost('/stems', { audio: await songBlobToBase64(song.music), mime: song.music.type || 'audio/mpeg' }, '보컬 분리');
+            const json = await response.json();
+            song.vocals = songBase64ToBlob(json.vocals, json.mime || 'audio/mpeg');
+            song.backing = songBase64ToBlob(json.instrumental, json.mime || 'audio/mpeg');
+            song.spent += Number(json.cost) || 0;
+            await songWipSave('vocals', 'backing');
+        }
+        const sampleId = o.sample === 'file' ? `file:${songFileId(song.sampleFile)}` : `voice:${o.voice}:${o.lang}`;
+        const wasSung = song.sung;
+        const sungSig = [sig, sampleId, o.pitch, o.space.trim()].join('|');
+        if (!song.sung || song.sungSig !== sungSig) {
+            songStatus('🎙️ 3/4 목소리 샘플을 준비하는 중…');
+            const sample = await songSample(o);
+            if (sample.size > SONG_SEND_MAX_MB.sample * 1024 * 1024) throw new Error(`목소리 샘플이 ${SONG_SEND_MAX_MB.sample}MB보다 커요. 25초쯤으로 줄여 주세요.`);
+            songStatus('🎤 3/4 목소리를 바꾸는 중… (줄을 서면 몇 분 걸릴 수 있어요)');
+            const response = await songPost('/sing', {
+                vocal: await songBlobToBase64(song.vocals),
+                sample: await songBlobToBase64(sample),
+                pitch: o.pitch,
+                steps: SONG_STEPS,
+                space: o.space.trim(),
+            }, '목소리 바꾸기');
+            const blob = await response.blob();
+            if (!blob.size) throw new Error('변환 서비스가 빈 소리를 돌려줬어요.');
+            song.sung = blob;
+            song.sungSig = sungSig;
+            if (wasSung) song.keepId = ''; // another voice or pitch is another song in the list
+            await songWipSave('sung');
+        }
+        songStatus('🎚️ 4/4 합치는 중…');
+        await songShow(o);
+        songStatus(`✅ 다 됐어요.${song.spent ? ` 이 곡에 ElevenLabs 크레딧 ${Math.round(song.spent).toLocaleString()}을 썼어요.` : ''} "만든 노래"에 보관했어요. 목소리 크기와 울림은 아래에서 바로 바꿀 수 있어요.`);
+    } catch (e) {
+        console.warn(LOG, 'song failed', e);
+        songStatus(e instanceof GenerationStopped ? '음성 생성이 멈춰 있어요. 위의 "음성 생성 중지"를 풀어 주세요.' : `⚠️ ${e?.message ?? e}`);
+    } finally {
+        song.busy = false;
+        $('#voice_cast_song_make').removeClass('vc_disabled');
+        songSync();
+    }
+}
+
+/** A name for the finished song: from the description, or from the file it came from. */
+function songTitle(o) {
+    const from = o.source === 'song' ? song.songFile?.name : o.source === 'parts' ? song.vocalFile?.name : o.prompt;
+    return String(from ?? '').replace(/\.[^.]+$/, '').trim() || 'song';
+}
+
+function bindSongUI() {
+    const o = songSettings();
+    const keep = () => { save(); songSync(); };
+    $('#voice_cast_song_pitch').html(SONG_PITCHES.map(([v, name]) => `<option value="${v}">${name}</option>`).join(''));
+    songFillVoices();
+    $('#voice_cast_song_source').val(o.source).on('change', function () { o.source = String(this.value); songSettings(); keep(); });
+    $('#voice_cast_song_prompt').val(o.prompt).on('input change', function () { o.prompt = String(this.value); keep(); });
+    $('#voice_cast_song_lyrics').val(o.lyrics).on('input change', function () { o.lyrics = String(this.value); keep(); });
+    $('#voice_cast_song_secs').val(String(o.secs)).on('change', function () { o.secs = Number(this.value); songSettings(); keep(); });
+    $('#voice_cast_song_voice').on('change', function () { o.voice = String(this.value); keep(); });
+    $('#voice_cast_song_gender').val(o.gender).on('change', function () { o.gender = String(this.value); songSettings(); keep(); });
+    $('#voice_cast_song_range').val(o.range).on('change', function () { o.range = String(this.value); songSettings(); keep(); });
+    $('#voice_cast_song_pitch').val(String(o.pitch)).on('change', function () { o.pitch = Number(this.value); songSettings(); keep(); });
+    $('#voice_cast_song_sample').val(o.sample).on('change', function () { o.sample = String(this.value); songSettings(); keep(); });
+    $('#voice_cast_song_lang').val(o.lang).on('change', function () { o.lang = String(this.value); songSettings(); keep(); });
+    $('#voice_cast_song_space').val(o.space).on('input change', function () { o.space = String(this.value).trim(); keep(); });
+
+    // one hidden file box serves every "고르기" button; the button says which file it is for
+    let slot = '';
+    $('#voice_cast_song_form').on('click keydown', '.vc_song_pick_btn', function (e) {
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        slot = String(this.dataset.slot ?? '');
+        $('#voice_cast_song_pick').attr('accept', slot === 'sampleFile' ? 'audio/*' : 'audio/*,video/*').trigger('click');
+    });
+    $('#voice_cast_song_pick').on('change', function () {
+        const file = this.files?.[0] ?? null;
+        this.value = '';
+        const max = SONG_FILE_MAX_MB[slot];
+        if (!file || !max) return;
+        if (file.size > max * 1024 * 1024) { songStatus(`⚠️ ${file.name}: ${max}MB보다 커서 여기서는 못 열어요.`); return; }
+        song[slot] = file;
+        songStatus('');
+        songSync();
+    });
+
+    const start = () => { $('#voice_cast_song_cut_start').val(songClock(songSettings().cutStart)); };
+    start();
+    $('#voice_cast_song_cut_start').on('change', function () { o.cutStart = songSeconds(this.value); start(); keep(); });
+    $('#voice_cast_song_cut_len').val(String(o.cutLen)).on('change', function () { o.cutLen = Number(this.value); songSettings(); keep(); });
+    $('#voice_cast_song_cut_here').on('click', () => {
+        const at = Number($('#voice_cast_song_preview')[0]?.currentTime);
+        if (!Number.isFinite(at)) return;
+        o.cutStart = Math.floor(at);
+        start();
+        keep();
+    });
+    $('#voice_cast_song_make').on('click', () => { songMake().catch(() => {}); });
+    $('#voice_cast_song_new').on('click', async () => {
+        if (song.busy || !song.music || songSettings().source !== 'make') return;
+        const ok = await SillyTavern.getContext().Popup.show.confirm('새 곡으로 다시 만들까요?', '지금 곡은 사라지고, 노래를 처음부터 새로 만들어요. ElevenLabs 크레딧을 다시 써요.');
+        if (ok) songMake({ fresh: true }).catch(() => {});
+    });
+    $('#voice_cast_song_check').on('click', async () => {
+        songStatus('확인하는 중…');
+        await probeSoundPlugin();
+        songStatus('');
+    });
+
+    let again = 0;
+    const remix = () => {
+        clearTimeout(again);
+        again = setTimeout(async () => {
+            if (song.busy || !song.sung || !song.backing) return;
+            try { await songShow(songSettings()); } catch (e) { songStatus(`⚠️ ${e?.message ?? e}`); }
+        }, 350);
+    };
+    const labels = () => {
+        $('#voice_cast_song_vocal_val').text(`${Math.round(Number(o.vocal) * 100)}%`);
+        $('#voice_cast_song_reverb_val').text(`${Math.round(Number(o.reverb) * 100)}%`);
+    };
+    $('#voice_cast_song_vocal').val(String(o.vocal)).on('input', function () { o.vocal = Number(this.value); labels(); }).on('change', function () { o.vocal = Number(this.value); labels(); save(); remix(); });
+    $('#voice_cast_song_reverb').val(String(o.reverb)).on('input', function () { o.reverb = Number(this.value); labels(); }).on('change', function () { o.reverb = Number(this.value); labels(); save(); remix(); });
+    $('#voice_cast_song_polish').prop('checked', o.polish).on('change', function () { o.polish = !!this.checked; save(); remix(); });
+    $('#voice_cast_song_double').prop('checked', o.double).on('change', function () { o.double = !!this.checked; save(); remix(); });
+    labels();
+    $('#voice_cast_song_save').on('click', () => { if (song.mix) directDownload(song.mix, `${safeFileName(songTitle(songSettings())).slice(0, 40) || 'song'}.wav`); });
+    $('#voice_cast_song_keep').on('click', async () => {
+        if (!song.mix) return;
+        try {
+            const name = await saveMusicEntry(song.mix, songTitle(songSettings()), { loopify: false });
+            songStatus(`🎵 "${name}"(으)로 배경음악 목록에 넣었어요. 🎵 배경음악 탭에서 이름을 고치거나 지울 수 있어요.`);
+        } catch (e) {
+            songStatus(`⚠️ ${e?.message ?? e}`);
+        }
+    });
+    $('#voice_cast_song_kept').on('click keydown', '.vc_btn', async function (e) {
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        const id = String($(this).closest('.vc_song_kept_row').data('id') ?? '');
+        const s = getSettings();
+        const entry = (Array.isArray(s.songs) ? s.songs : []).find(x => x.id === id);
+        const st = songStore();
+        if (!entry || !st) return;
+        try {
+            if (this.classList.contains('vc_song_kept_del')) {
+                const ok = await SillyTavern.getContext().Popup.show.confirm('이 노래를 지울까요?', escapeHtml(entry.name));
+                if (!ok) return;
+                await st.removeItem(`kept:${id}`);
+                s.songs = s.songs.filter(x => x.id !== id);
+                save();
+                renderSongKept();
+                return;
+            }
+            const blob = await st.getItem(`kept:${id}`);
+            if (!(blob instanceof Blob)) { songStatus('⚠️ 이 노래의 파일을 찾지 못했어요. 브라우저 저장소가 비워졌을 수 있어요.'); return; }
+            if (this.classList.contains('vc_song_kept_dl')) { directDownload(blob, `${safeFileName(entry.name).slice(0, 60) || 'song'}.wav`); return; }
+            const player = $('#voice_cast_song_kept_audio')[0];
+            if (player._vcUrl) URL.revokeObjectURL(player._vcUrl);
+            player._vcUrl = URL.createObjectURL(blob);
+            player.src = player._vcUrl;
+            player.hidden = false;
+            player.play().catch(() => {});
+        } catch (err) {
+            songStatus(`⚠️ ${err?.message ?? err}`);
+        }
+    });
+    renderSongKept();
+    $('#voice_cast_settings').on('vc:open', () => { songFillVoices(); songSync(); });
+    songSync();
+    songWipLoad();
+}
+
 // --- 🎙️ 대사 스튜디오 ------------------------------------------------------------
 // Lines typed by the user, each with a voice (or a character from the cast), read exactly as written.
 // Nothing here goes through the classifier or touches a chat message.
@@ -7318,6 +8088,7 @@ function settingsHtml() {
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="sfx"><span class="vc_tab_name">🔔 효과음</span><span class="vc_badge" data-badge="sfx"></span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="bgm"><span class="vc_tab_name">🎵 배경음악</span><span class="vc_badge" data-badge="bgm"></span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="direct"><span class="vc_tab_name">🎙️ 대사 스튜디오</span></div>
+                    <div class="vc_tab" role="tab" tabindex="0" data-tab="song"><span class="vc_tab_name">🎤 노래 공장</span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="view"><span class="vc_tab_name">🎨 화면</span><span class="vc_badge" data-badge="view"></span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="store"><span class="vc_tab_name">💾 저장 · 백업</span><span class="vc_badge" data-badge="store"></span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="advanced"><span class="vc_tab_name">⚙️ 고급</span></div>
@@ -7657,6 +8428,124 @@ function settingsHtml() {
                 <div id="voice_cast_direct_status" class="vc_hint vc_sub" role="status" aria-live="polite"></div>
                     </div>
                 </section>
+                <section class="vc_page" data-group="song" role="tabpanel" hidden>
+                    <div class="vc_page_title">🎤 노래 공장</div>
+                    <div class="vc_group_body">
+                <div class="vc_hint">노래를 만들거나 가져와서, 부르는 목소리를 고른 목소리로 바꿔요. 채팅과는 상관없이 여기서만 돌아가요.</div>
+                <div class="vc_hint vc_sub">재미로 듣는 품질이에요. 목소리에 기계음이 조금 섞일 수 있어요.</div>
+                <div id="voice_cast_song_need" class="vc_hint vc_sub" role="status"></div>
+                <div class="vc_row">
+                    <div class="vc_btn manage-api-keys" data-key="api_key_huggingface" title="실리태번 비밀 저장소에 키를 저장해요. 목소리를 바꿀 때만 서버에서 읽어요.">
+                        <i class="fa-solid fa-key"></i><span>Hugging Face 키 설정</span>
+                    </div>
+                    <div id="voice_cast_song_check" class="vc_btn" title="서버 플러그인과 키가 준비됐는지 다시 확인해요 (크레딧 안 씀)"><i class="fa-solid fa-plug-circle-check"></i><span>연결 확인</span></div>
+                </div>
+                <div class="vc_hint vc_sub">목소리를 바꿀 때 노래의 보컬과 목소리 샘플이 외부 서비스(Hugging Face)로 전송돼요. 사용 권한이 있는 목소리와 노래만 써 주세요. 무료 키는 하루에 몇 곡까지 돼요.</div>
+                <div id="voice_cast_song_form">
+                    <div class="vc_section_title">어떤 노래</div>
+                    <select id="voice_cast_song_source" class="vc_field">
+                        <option value="make">새로 만들기</option>
+                        <option value="song">노래 · 영상 파일 가져오기 (보컬과 반주를 나눠 줘요)</option>
+                        <option value="parts">보컬 · 반주 파일을 따로 가져오기</option>
+                    </select>
+                    <div id="voice_cast_song_src_make">
+                        <input id="voice_cast_song_prompt" type="text" class="vc_field" maxlength="400" placeholder="분위기를 영어로: slow dark waltz, piano and strings" />
+                        <textarea id="voice_cast_song_lyrics" class="vc_field vc_song_lyrics" rows="4" maxlength="1200" placeholder="가사 (비워 두면 알아서 지어요)"></textarea>
+                        <div class="vc_row">
+                            <label for="voice_cast_song_secs">길이</label>
+                            <select id="voice_cast_song_secs" class="vc_field" style="width:auto"><option value="30">30초</option><option value="60">1분</option><option value="120">2분</option></select>
+                        </div>
+                        <div class="vc_row">
+                            <label for="voice_cast_song_gender">부르는 목소리</label>
+                            <div style="display:flex;gap:6px">
+                                <select id="voice_cast_song_gender" class="vc_field" style="width:auto" title="노래를 처음부터 이 성별의 보컬로 만들어요. 고른 목소리와 같게 하면 가장 자연스러워요."><option value="f">여자</option><option value="m">남자</option></select>
+                                <select id="voice_cast_song_range" class="vc_field" style="width:auto" title="노래의 음 높이예요. 고른 목소리가 평소에 말하는 높이와 가까울수록 그 목소리처럼 들려요. 잘 모르겠으면 낮게로 두세요."><option value="low">낮게</option><option value="mid">보통</option><option value="high">높게</option></select>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="voice_cast_song_src_song">
+                        <div class="vc_direct_actions vc_song_pick">
+                            <div class="vc_btn vc_song_pick_btn" data-slot="songFile" title="보컬이 들어 있는 노래 파일이나 영상 파일 하나를 골라요"><i class="fa-solid fa-file-audio"></i><span>노래 · 영상 파일 고르기</span></div>
+                            <span class="vc_hint vc_sub vc_song_pick_name" data-slot="songFile"></span>
+                        </div>
+                    </div>
+                    <div id="voice_cast_song_src_parts">
+                        <div class="vc_direct_actions vc_song_pick">
+                            <div class="vc_btn vc_song_pick_btn" data-slot="vocalFile" title="보컬만 들어 있는 파일을 골라요. 울림이 적을수록 잘 바뀌어요."><i class="fa-solid fa-microphone-lines"></i><span>보컬 파일 고르기</span></div>
+                            <span class="vc_hint vc_sub vc_song_pick_name" data-slot="vocalFile"></span>
+                        </div>
+                        <div class="vc_direct_actions vc_song_pick">
+                            <div class="vc_btn vc_song_pick_btn" data-slot="backingFile" title="반주만 들어 있는 파일을 골라요. 보컬 파일과 길이 · 시작점이 같아야 해요."><i class="fa-solid fa-music"></i><span>반주 파일 고르기</span></div>
+                            <span class="vc_hint vc_sub vc_song_pick_name" data-slot="backingFile"></span>
+                        </div>
+                    </div>
+                    <input id="voice_cast_song_pick" type="file" accept="audio/*" hidden />
+                    <div id="voice_cast_song_src_hint" class="vc_hint vc_sub"></div>
+                    <div id="voice_cast_song_cut">
+                        <audio id="voice_cast_song_preview" class="vc_song_audio" controls preload="metadata" hidden></audio>
+                        <div class="vc_row">
+                            <label for="voice_cast_song_cut_len">쓸 길이</label>
+                            <select id="voice_cast_song_cut_len" class="vc_field" style="width:auto" title="고른 파일에서 이만큼만 잘라서 써요. 짧을수록 빠르고 크레딧도 덜 들어요."><option value="30">30초</option><option value="60">1분</option><option value="120">2분</option><option value="0">전체</option></select>
+                        </div>
+                        <div class="vc_row">
+                            <label for="voice_cast_song_cut_start">시작 (분:초)</label>
+                            <div style="display:flex;gap:6px;align-items:center">
+                                <input id="voice_cast_song_cut_start" type="text" class="vc_field" style="width:5.5em" inputmode="numeric" maxlength="8" placeholder="0:00" />
+                                <div id="voice_cast_song_cut_here" class="vc_btn" title="위에서 들어 보다가 누르면, 지금 듣고 있는 곳이 시작점이 돼요"><i class="fa-solid fa-location-dot"></i><span>지금 듣는 곳부터</span></div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="vc_section_title">누구 목소리로</div>
+                    <select id="voice_cast_song_voice" class="vc_field"></select>
+                    <div class="vc_row">
+                        <label for="voice_cast_song_pitch">음높이</label>
+                        <select id="voice_cast_song_pitch" class="vc_field" style="width:auto" title="노래의 보컬과 고른 목소리의 성별이 다를 때만 옮겨요. 한 옥타브씩이라 반주와는 계속 맞아요."></select>
+                    </div>
+                    <div class="vc_row">
+                        <label for="voice_cast_song_sample">목소리 샘플</label>
+                        <select id="voice_cast_song_sample" class="vc_field" style="width:auto"><option value="auto">자동으로 만들기</option><option value="file">파일 올리기</option></select>
+                    </div>
+                    <div class="vc_row" id="voice_cast_song_lang_row">
+                        <label for="voice_cast_song_lang">샘플이 읽을 말</label>
+                        <select id="voice_cast_song_lang" class="vc_field" style="width:auto" title="그 목소리가 평소에 쓰는 말로 고르면 샘플이 깨끗해요"><option value="ko">한국어</option><option value="en">영어</option><option value="ja">일본어</option></select>
+                    </div>
+                    <div id="voice_cast_song_file_row" class="vc_direct_actions vc_song_pick">
+                        <div class="vc_btn vc_song_pick_btn" data-slot="sampleFile" title="그 목소리가 또박또박 말하는 파일을 골라요. 앞의 25초만 쓰니까, 깨끗한 부분이 앞에 오게 해 주세요."><i class="fa-solid fa-file-audio"></i><span>샘플 파일 고르기</span></div>
+                        <span class="vc_hint vc_sub vc_song_pick_name" data-slot="sampleFile"></span>
+                    </div>
+                    <details class="vc_direct_tags">
+                        <summary>⚙️ 변환 서비스 주소</summary>
+                        <div class="vc_hint vc_sub">기본 주소가 꺼졌을 때만 바꿔요. Hugging Face Space를 "주인/이름" 모양으로 적어요. 비워 두면 기본 주소를 써요.</div>
+                        <input id="voice_cast_song_space" type="text" class="vc_field" maxlength="200" placeholder="비워 두면 기본 주소" />
+                    </details>
+                    <div class="vc_direct_actions">
+                        <div id="voice_cast_song_make" class="vc_btn"><i class="fa-solid fa-microphone-lines"></i><span>만들기</span></div>
+                        <div id="voice_cast_song_new" class="vc_btn" title="같은 설명으로 노래를 처음부터 새로 만들어요 (크레딧을 다시 써요)"><i class="fa-solid fa-rotate"></i><span>새 곡으로 다시</span></div>
+                    </div>
+                    <div id="voice_cast_song_cost" class="vc_hint vc_sub"></div>
+                </div>
+                <div id="voice_cast_song_status" class="vc_hint vc_sub" role="status" aria-live="polite"></div>
+                <div id="voice_cast_song_result" hidden>
+                    <div class="vc_section_title">완성</div>
+                    <audio id="voice_cast_song_audio" class="vc_song_audio" controls preload="metadata"></audio>
+                    <label>목소리 크기: <span id="voice_cast_song_vocal_val"></span></label>
+                    <input id="voice_cast_song_vocal" type="range" min="0.4" max="2" step="0.1" />
+                    <label>울림: <span id="voice_cast_song_reverb_val"></span></label>
+                    <input id="voice_cast_song_reverb" type="range" min="0" max="1" step="0.05" />
+                    <label class="vc_check vc_sw" title="쏘는 소리와 ㅅ · ㅆ 소리를 조금 누르고, 크기가 들쭉날쭉한 것을 고르게 해서 반주에 잘 묻히게 해요."><input id="voice_cast_song_polish" type="checkbox" /><span>목소리 다듬기</span></label>
+                    <label class="vc_check vc_sw" title="같은 목소리를 좌우에 얇게 한 겹씩 더 깔아서 풍성하게 해요. 곡에 따라 어색할 수 있어요."><input id="voice_cast_song_double" type="checkbox" /><span>목소리 겹치기 (더블링)</span></label>
+                    <div class="vc_direct_actions">
+                        <div id="voice_cast_song_save" class="vc_btn"><i class="fa-solid fa-download"></i><span>파일로 받기</span></div>
+                        <div id="voice_cast_song_keep" class="vc_btn" title="🎵 배경음악 목록에 넣어요"><i class="fa-solid fa-music"></i><span>배경음악에 넣기</span></div>
+                    </div>
+                    <div class="vc_hint vc_sub">완성된 곡은 아래 "만든 노래"에 자동으로 보관돼요.</div>
+                </div>
+                <div class="vc_section_title">만든 노래</div>
+                <div class="vc_hint vc_sub">이 브라우저에 보관돼요 (최대 ${SONG_KEEP_MAX}곡, 넘으면 오래된 것부터 지워져요). 다른 기기와는 따로예요.</div>
+                <audio id="voice_cast_song_kept_audio" class="vc_song_audio" controls preload="metadata" hidden></audio>
+                <div id="voice_cast_song_kept" class="vc_song_kept"></div>
+                    </div>
+                </section>
                 <section class="vc_page" data-group="view" role="tabpanel" hidden>
                     <div class="vc_page_title">🎨 화면</div>
                     <div class="vc_group_body">
@@ -7851,6 +8740,7 @@ function bindSettingsUI() {
     syncSoundPluginUI();
     bindDirectUI();
     bindBgmUI();
+    bindSongUI();
     $('#voice_cast_normalize_reset').on('click', function (e) {
         e.preventDefault();
         s.loudStats = {};
@@ -8095,7 +8985,7 @@ function bindSettingsUI() {
 // Settings window: open / close / tabs (the drawer only keeps on-off, stop and the open button)
 // ---------------------------------------------------------------------------
 
-const SETTINGS_TABS = ['start', 'cast', 'play', 'acting', 'perform', 'sfx', 'bgm', 'direct', 'view', 'store', 'advanced'];
+const SETTINGS_TABS = ['start', 'cast', 'play', 'acting', 'perform', 'sfx', 'bgm', 'direct', 'song', 'view', 'store', 'advanced'];
 
 function settingsWindowOpen() {
     const el = document.getElementById('voice_cast_overlay');
@@ -8843,6 +9733,7 @@ jQuery(async () => {
         if (!ev) continue;
         eventSource.on(ev, (key) => {
             if (key === 'api_key_elevenlabs') loadVoices(ev === event_types.SECRET_WRITTEN).catch(() => {});
+            if (key === 'api_key_huggingface' && getSettings().soundPluginSeen) probeSoundPlugin().catch(() => {});
         });
     }
 

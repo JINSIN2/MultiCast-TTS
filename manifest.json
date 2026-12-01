@@ -6,8 +6,8 @@
     "dependencies": [],
     "js": "index.js",
     "css": "style.css",
-    "author": "Cao Cao & Claude",
-    "version": "3.5.0",
+    "author": "anonymous",
+    "version": "3.6.0",
     "homePage": "https://github.com/JINSIN2/MultiCast-TTS",
     "auto_update": true
 }

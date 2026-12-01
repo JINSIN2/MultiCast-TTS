@@ -2253,3 +2253,61 @@ body.salty .vc_ui {
         flex: 1 1 100%;
     }
 }
+
+/* ---- 🎤 노래 공장 ---- */
+#voice_cast_settings #voice_cast_song_form.vc_disabled_block {
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+#voice_cast_settings #voice_cast_song_form .vc_field:not([style]) {
+    width: 100%;
+    margin-top: 6px;
+}
+
+#voice_cast_settings .vc_song_lyrics {
+    resize: vertical;
+    white-space: pre-wrap !important;
+}
+
+#voice_cast_settings .vc_song_audio {
+    display: block;
+    width: 100%;
+    margin: 6px 0 10px;
+}
+
+#voice_cast_settings .vc_song_pick {
+    align-items: center;
+    margin-top: 6px;
+}
+
+#voice_cast_settings .vc_song_pick_name {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#voice_cast_settings .vc_song_kept_row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+#voice_cast_settings .vc_song_kept_name {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#voice_cast_settings .vc_song_kept_name small {
+    opacity: 0.6;
+}
+
+#voice_cast_settings .vc_song_kept_row > .vc_btn {
+    flex: 0 0 auto;
+}
