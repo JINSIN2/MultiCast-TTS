@@ -575,7 +575,7 @@ function knownCharactersList(userName) {
     return known;
 }
 
-const ADULT_SFX_RULE = '- Adult scenes (all characters adults): ALSO add sound entries for intimate sounds the narration describes — e.g. kissing, wet sounds, sucking, licking, skin slapping, bed creaking, heavy breathing, rustling sheets. Use plain short English tags (kiss, wet squelch, slurp, skin slap, bed creak, panting). These may be soft; do not skip them.';
+const ADULT_SFX_RULE = '- Adult scenes (all characters adults): ALSO add sound entries for intimate sounds the narration describes — e.g. kissing, wet sounds, sucking, licking, thrusting, bed creaking, heavy breathing, rustling sheets. Use plain short English tags (kiss, wet squelch, slurp, thrusting, bed creak, panting). These may be soft; do not skip them.';
 function sfxLimit() {
     return getSettings().adultSfx ? 8 : 3;
 }
@@ -701,6 +701,7 @@ function sfxContextRules(form) {
         `- When a sound that was going on clearly ENDS in the narration — the action stops, they pull apart, the scene or place changes, time skips, the rain lets up — add the sound ${tag('stop')} at that point (or ${tag('stop: rain')} to end only that one). This applies to "ongoing" sounds, also ones from the previous message${loops.length ? `, and to these sounds, which repeat until stopped: ${loops.join(', ')}` : ''}. It does not count toward the limit. If such a sound simply continues to the end of the message, add nothing.`,
         '- Never add a sound for something that does not actually happen: negations ("did not slam the door"), wishes, plans, possibilities, comparisons, metaphors, memories, or sounds that are only mentioned in dialogue.',
         `- Name the thing that MAKES the sound first; add where it happens only when that changes how it sounds, after "on" / "in" / "across": ${tag('footsteps on wooden floor')}, ${tag('footsteps in the rain')}, ${tag('knock on the window')}. The place or weather never replaces the sound itself: walking in the rain is ${tag('footsteps in the rain')}, not ${tag('rain')}.`,
+        ...(sfxOwnersInUse() ? [`- For a sound that a character's own body or voice makes (breathing, panting, a moan, a gasp, a kiss, swallowing), say who makes it after a comma as "by Name", with the name exactly as in the known characters list: ${tag('panting, by Name')}. Sounds of objects and surroundings never get "by".`] : []),
         ...musicRules(tag),
     ];
 }
@@ -1129,9 +1130,10 @@ function inlineTagInstruction() {
         ...(s.includeThoughts ? ['- A character\'s inner thought written in *asterisks* gets t="1": <v n="Name" e="wistful" t="1">*the thought*</v>. Never tag narration or actions.'] : ['- Never tag narration, actions, or thoughts.']),
         ...(s.sfxEnabled ? [
             `- Where the narration describes a distinct audible sound (a door slam, footsteps, a gunshot, thunder …), put <sfx n="door slam"/> right at that spot — ONE short English sound tag. At most ${sfxLimit()} per reply.`,
-            ...(s.adultSfx ? ['- In adult scenes (all characters adults), also mark intimate sounds the same way: kiss, wet squelch, slurp, lick, skin slap, bed creak, panting, sheets rustle.'] : []),
+            ...(s.adultSfx ? ['- In adult scenes (all characters adults), also mark intimate sounds the same way: kiss, wet squelch, slurp, lick, thrusting, bed creak, panting, sheets rustle.'] : []),
             ...(customSfxLibrary().length ? [`- Prefer these sound tags when one fits: ${customSfxLibrary().flatMap(e => e.words.filter(w => !w.startsWith('~'))).slice(0, 40).join(', ')}.`] : []),
             '- Name the thing that MAKES the sound first; add where it happens only when it changes the sound: <sfx n="footsteps on wooden floor"/>, <sfx n="footsteps in the rain"/> (never just "rain" for someone walking in it).',
+            ...(sfxOwnersInUse() ? ['- For a sound a character\'s own body or voice makes (breathing, panting, a moan, a gasp, a kiss), add who makes it after a comma as "by Name", using the same name as in n="…" of their quotes: <sfx n="panting, by Name"/>. Never for sounds of objects or surroundings.'] : []),
             `- Only when the narration says so, add after a comma inside n: a stated count (<sfx n="knock, x3"/>), or "soft" / "loud". When a background or repeating sound${loopSfxNames().length ? ` (${loopSfxNames().join(', ')})` : ''} clearly ends, put <sfx n="stop"/> there. No sound for things that do not actually happen.`,
         ] : []),
         ...inlineActingNotes(),
@@ -1716,6 +1718,9 @@ const SFX_KEY_PREFIX = 'sfxfile:';
 const SFX_LIBRARY = [
     // sounds we don't ship: never pass these off as something else (falls back to the ElevenLabs tag)
     { files: [], words: ['dog', 'bark', 'clap', 'applause', 'siren', 'car', 'engine', 'horn', 'scream', 'laugh', 'music'] },
+    // intimate sounds that only share a word with a bundled one ("skin slap" is not a punch, "bed creak" not a door,
+    // "rustling sheets" not paper): never passed off as those — an own sound or the sound-effect model makes them
+    { files: [], words: ['skin slap', 'bed creak', 'sheets', 'blanket', 'mattress', 'thrust'] },
     // 3.3.0: made for this extension from scratch (synthesized), so there is no recording to credit
     { files: ['phone_vibrate'], words: ['vibrat', 'phone buzz', 'buzzing phone', 'buzz'] },
     { files: ['phone_ring'], words: ['phone ring', 'ringing phone', 'ringtone', 'cellphone ring', 'incoming call', '~phone', '~cellphone'] },
@@ -1775,6 +1780,7 @@ const SFX_TAG_HINT = 'rain, heavy rain, phone ringing, phone vibrating, alarm be
  *   [typing, 4s]       keeps going for a few seconds under the voices (1–8s)
  *   [rain, ongoing]    background sound: goes on under the voices and into the next message
  *   [bed creak, fast]  pace: fast / slow (said again for a sound that is already repeating, it changes its pace)
+ *   [panting, by Name] a sound a character makes: an own sound set aside for that character is used for it
  *   [stop]             every repeating / background sound fades out here · [stop: rain] just that one
  * Anything it does not know stays part of the name, so plain old tags work as before.
  */
@@ -1784,7 +1790,7 @@ const SFX_ONGOING_WORDS = new Set(['ongoing', 'continues', 'continuing', 'backgr
 const SFX_FAST_WORDS = new Set(['fast', 'faster', 'quick', 'quicker', 'rapid', 'frantic']);
 const SFX_SLOW_WORDS = new Set(['slow', 'slower', 'slowly', 'lazy', 'unhurried']);
 function parseSfx(text) {
-    const out = { name: '', count: 1, gain: 1, rate: 1, seconds: 0, ongoing: false, stop: false };
+    const out = { name: '', count: 1, gain: 1, rate: 1, seconds: 0, ongoing: false, stop: false, by: '' };
     const parts = String(text ?? '').replace(/[[\]]/g, ' ').split(/[,;]/).map(x => x.trim()).filter(Boolean);
     if (!parts.length) return out;
     const stop = /^(?:stop|stops|end|silence)\b[:\s-]*(.*)$/i.exec(parts[0]);
@@ -1800,6 +1806,7 @@ function parseSfx(text) {
         else if (SFX_ONGOING_WORDS.has(q)) out.ongoing = true;
         else if (SFX_FAST_WORDS.has(q)) out.rate = 1.25;
         else if (SFX_SLOW_WORDS.has(q)) out.rate = 0.8;
+        else if ((m = /^by\s+(.+)$/i.exec(part))) out.by = m[1].trim(); // whose sound it is: [panting, by Name]
         else names.push(part);
     }
     // "knock x3" without the comma
@@ -1825,12 +1832,12 @@ function sfxWords(text) {
 }
 
 /** The user's own sounds as library entries (their keywords, or the name when no keywords). */
-function customSfxLibrary() {
+function customSfxLibrary(only = null) {
     // 🔞 sounds only exist while 🔞 성인 효과음 is on: never offered to the AI, never matched otherwise
     const adultOn = !!getSettings().adultSfx;
     const entries = [];
     const byWords = new Map();
-    for (const c of (getSettings().customSfx ?? []).filter(x => x?.id && (adultOn || !x.adult))) {
+    for (const c of (getSettings().customSfx ?? []).filter(x => x?.id && (adultOn || !x.adult) && (!only || only(x)))) {
         const words = String(c.words || c.name || '').split(',').map(w => w.trim()).filter(Boolean);
         // two sounds with the very same words are takes of one sound: the tag picks between them (like the bundled variants)
         const key = words.map(w => w.toLowerCase()).sort().join('|');
@@ -1863,13 +1870,38 @@ function localSfxFor(line) {
     if (sfxGenReady() && getSettings().sfxGenerate !== false && SFX_JOINERS.test(` ${words.join(' ')} `)) return '';
     // "일렙으로 생성" picked for this line: skip the files (only while the sound-effect model can be reached)
     if (line.voiceId === SFXGEN_VOICE && sfxGenReady() && getSettings().sfxGenerate !== false) return '';
-    const mine = matchSfx(words, customSfxLibrary());
+    // a sound set aside for the character who makes it comes first; one set aside for somebody else is never used
+    const mine = (fx.by ? matchSfx(words, customSfxLibrary(c => sfxOwnerIs(c.who, fx.by))) : '')
+        || matchSfx(words, customSfxLibrary(c => !c.who));
     if (mine) return mine;
     if (!getSettings().sfxLocal) return '';
     return matchSfx(words, SFX_LIBRARY);
 }
 
 const SFX_JOINERS = / (and|then|followed by|while) /;
+
+/** Whether an own sound kept for `who` belongs to the character a sound line names (aliases from the cast count). */
+function sfxOwnerIs(who, by) {
+    const a = normName(who);
+    const b = normName(by);
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const entry = findCastEntry(by);
+    return !!entry && entry === findCastEntry(who);
+}
+
+/** Own sounds kept for one character exist (and may be used now) → the classifier is asked to say who makes a sound. */
+function sfxOwnersInUse() {
+    const adultOn = !!getSettings().adultSfx;
+    return (getSettings().customSfx ?? []).some(c => c?.id && c.who && !isMusicEntry(c) && (adultOn || !c.adult));
+}
+
+/** Under the voices or in its own turn: the sound's own choice when it has one, else the 겹쳐 재생 switch. */
+function sfxOverlaid(key) {
+    const id = customSfxIdFromKey(key);
+    const own = id ? (getSettings().customSfx ?? []).find(c => String(c.id) === String(id))?.lay : '';
+    return own === 'over' ? true : own === 'turn' ? false : !!getSettings().sfxOverlay;
+}
 
 // words that start the "where" part of a sound tag: "footsteps | in the rain", "knock | on the window"
 const SFX_PLACE_WORDS = new Set(['in', 'on', 'at', 'across', 'through', 'over', 'under', 'along', 'near', 'inside', 'outside', 'behind', 'from', 'against', 'during']); // not "into" or "up": they belong to sounds ("crash into", "pick up")
@@ -2021,7 +2053,7 @@ function buildTtsText(line, voiceId = '') {
     if (line.type === 'sfx') {
         // a line with only [tags] counts as empty for ElevenLabs → add a quiet "..." so the tag has something to attach to
         const fx = parseSfx(line.text);
-        const plain = fx.count === 1 && fx.gain === 1 && fx.rate === 1 && !fx.seconds && !fx.ongoing;
+        const plain = fx.count === 1 && fx.gain === 1 && fx.rate === 1 && !fx.seconds && !fx.ongoing && !fx.by;
         const t = plain ? String(line.text ?? '').trim() : `[${fx.name}]`;
         const tag = t.startsWith('[') ? t.match(/^(\[[^\]]*\]\s*)+/)?.[0]?.trim() ?? t : `[${t}]`;
         const rest = t.startsWith('[') ? t.slice(tag.length).trim() : '';
@@ -4040,7 +4072,7 @@ async function playMessage(messageId, { force = false, script: givenScript = nul
             const lineText = lines[i].src.orig ?? lines[i].src.text;
             // 겹쳐 재생: a sound effect starts and the next line follows right away
             const loopSfx = !!fx && sfxIsBed(lines[i].src, fx);
-            if (fx && (loopSfx || getSettings().sfxOverlay)) {
+            if (fx && (loopSfx || sfxOverlaid(lines[i].src.audioKey))) {
                 await waitWhilePaused(mySession, generationAtStart);
                 if (mySession !== session || generationAtStart !== generationEpoch) return;
                 if (loopSfx) playBed(url, lines[i].src, fx); // loops under the voices till "[stop]", its seconds, or the message ends
@@ -4882,7 +4914,7 @@ async function mixMessageAudio(lines, urls, messageId) {
             beds.push({ buf, start: t, end: timed ? t + fx.seconds : null, fade: 0.7, base: castVolumeFor(src) * bedLevel(key) * fx.gain, key, name: fx.name, rate: fx.rate });
             continue;
         }
-        if (fx && s.sfxOverlay) {
+        if (fx && sfxOverlaid(src.audioKey)) {
             for (let k = 0; k < fx.count; k++) voices.push({ buf, at: t + k * (buf.duration + 0.11), gain: castVolumeFor(src) * 0.85 * fx.gain });
             continue;
         }
@@ -5365,11 +5397,34 @@ function renderCustomSfxList() {
                 <div class="vc_icon_btn vc_custom_sfx_adult" title="🔞 성인 소리 (🔞 성인 효과음을 켰을 때만 나와요)" style="font-size:0.9em;opacity:${c.adult ? 1 : 0.3};filter:${c.adult ? 'none' : 'grayscale(1)'}">🔞</div>
                 <div class="vc_icon_btn vc_custom_sfx_loop" title="🔁 반복: 켜면 이 소리는 그 메시지 대사가 끝날 때까지 작게 반복돼요" style="font-size:0.9em;opacity:${c.loop ? 1 : 0.3};filter:${c.loop ? 'none' : 'grayscale(1)'}">🔁</div>
                 <div class="vc_icon_btn vc_custom_sfx_del fa-solid fa-trash-can" title="지우기"></div>
+                <div class="vc_custom_sfx_more">
+                    <select class="vc_field vc_custom_sfx_who" title="이 소리를 낼 캐릭터예요. 고르면 그 캐릭터가 내는 소리에만 써요 (숨소리처럼 사람마다 달라야 하는 소리에). 비워 두면 누구에게나 써요.">${customSfxWhoOptions(c.who)}</select>
+                    <div class="vc_btn vc_custom_sfx_lay" role="button" tabindex="0" title="이 소리만 따로 정해요. 기본: '효과음을 대사랑 겹쳐서 재생' 스위치를 따라요 · 겹침: 늘 대사 밑에 깔려요 · 차례: 늘 자기 차례에 따로 나와요">${customSfxLayLabel(c.lay)}</div>
+                </div>
             </div>`);
         $row.find('.vc_custom_sfx_name').val(c.name ?? '');
         $row.find('.vc_custom_sfx_words').val(c.words ?? '');
+        $row.find('.vc_custom_sfx_lay').toggleClass('vc_on', !!c.lay);
         $list.append($row);
     }
+}
+
+const CUSTOM_SFX_LAYS = ['', 'over', 'turn'];
+function customSfxLayLabel(lay) {
+    return lay === 'over' ? '겹침' : lay === 'turn' ? '차례' : '겹침: 기본';
+}
+
+/** The characters of the cast, for "whose sound is this". A name saved earlier stays even when it left the cast. */
+function customSfxWhoOptions(selected) {
+    const userName = SillyTavern.getContext().name1;
+    const names = [];
+    for (const e of allCastEntries()) {
+        const n = entryNames(e, userName)[0] ? String(e.names ?? '').split(',')[0].trim() : '';
+        if (n && !names.includes(n)) names.push(n);
+    }
+    const who = String(selected ?? '');
+    if (who && !names.includes(who)) names.unshift(who);
+    return ['<option value="">누구나</option>', ...names.map(n => `<option value="${escapeHtml(n)}"${n === who ? ' selected' : ''}>🎭 ${escapeHtml(n)} 전용</option>`)].join('');
 }
 
 let bgmPreview = null;
@@ -5546,6 +5601,26 @@ function bindCustomSfxUI() {
             $(this).css({ opacity: c.adult ? 1 : 0.3, filter: c.adult ? 'none' : 'grayscale(1)' });
             setTimeout(updateInlinePrompt, 0);
         })
+        .on('change', '.vc_custom_sfx_who', function () {
+            const id = $(this).closest('.vc_custom_sfx_row').data('id');
+            const c = s.customSfx.find(x => String(x.id) === String(id));
+            if (!c) return;
+            const who = String(this.value ?? '').trim();
+            if (who) c.who = who; else delete c.who;
+            save();
+            setTimeout(updateInlinePrompt, 0);
+        })
+        .on('click keydown', '.vc_custom_sfx_lay', function (e) {
+            if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            const id = $(this).closest('.vc_custom_sfx_row').data('id');
+            const c = s.customSfx.find(x => String(x.id) === String(id));
+            if (!c) return;
+            const next = CUSTOM_SFX_LAYS[(CUSTOM_SFX_LAYS.indexOf(c.lay ?? '') + 1) % CUSTOM_SFX_LAYS.length];
+            if (next) c.lay = next; else delete c.lay;
+            save();
+            $(this).text(customSfxLayLabel(c.lay)).toggleClass('vc_on', !!c.lay);
+        })
         .on('click', '.vc_custom_sfx_loop', function () {
             const id = $(this).closest('.vc_custom_sfx_row').data('id');
             const c = s.customSfx.find(x => String(x.id) === String(id));
@@ -5625,7 +5700,7 @@ async function exportSfxPack() {
         try {
             const blob = await st.getItem(c.id);
             if (!blob) continue;
-            sounds.push({ name: c.name ?? '', words: c.words ?? '', adult: !!c.adult, loop: !!c.loop, ...(c.music ? { music: true } : {}), data: await blobToDataUrl(blob) });
+            sounds.push({ name: c.name ?? '', words: c.words ?? '', adult: !!c.adult, loop: !!c.loop, ...(c.music ? { music: true } : {}), ...(c.who ? { who: c.who } : {}), ...(c.lay ? { lay: c.lay } : {}), data: await blobToDataUrl(blob) });
         } catch (e) {
             console.warn(LOG, 'pack export: skipped', c.name, e);
         }
@@ -5671,7 +5746,9 @@ async function importSfxPack(file) {
         const name = String(snd?.name ?? '').slice(0, 80);
         const words = String(snd?.words ?? '').slice(0, 300);
         // already have the same sound (same name + words) → skip, so loading a pack twice doesn't double it
-        if (s.customSfx.some(c => (c.name ?? '') === name && (c.words ?? '') === words)) { skipped++; continue; }
+        const who = String(snd?.who ?? '').trim().slice(0, 80);
+        const lay = snd?.lay === 'over' || snd?.lay === 'turn' ? snd.lay : '';
+        if (s.customSfx.some(c => (c.name ?? '') === name && (c.words ?? '') === words && (c.who ?? '') === who)) { skipped++; continue; }
         const blob = dataUrlToBlob(snd?.data);
         if (!blob || !/^audio\//.test(blob.type) || blob.size > CUSTOM_SFX_MAX_MB * 1024 * 1024) { skipped++; continue; }
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -5682,7 +5759,7 @@ async function importSfxPack(file) {
             skipped++;
             continue;
         }
-        s.customSfx.push({ id, name, words, ...(snd?.adult ? { adult: true } : {}), ...(snd?.loop ? { loop: true } : {}), ...(snd?.music ? { music: true } : {}) });
+        s.customSfx.push({ id, name, words, ...(snd?.adult ? { adult: true } : {}), ...(snd?.loop ? { loop: true } : {}), ...(snd?.music ? { music: true } : {}), ...(who ? { who } : {}), ...(lay ? { lay } : {}) });
         added++;
     }
     save();
@@ -8385,7 +8462,7 @@ function settingsHtml() {
                         <input id="voice_cast_custom_sfx_file" type="file" accept="audio/*" multiple hidden />
                         <input id="voice_cast_custom_sfx_pack" type="file" accept=".json,application/json" hidden />
                     </div>
-                    <div class="vc_hint">내장 소리보다 먼저 써요. 오른쪽 칸에 이 소리가 나올 <b>영어 단어</b>를 쉼표로 적어주세요 (예: phone ring, ringtone). 🔞를 켜면 성인 효과음이 켜져 있을 때만 나오고, 🔁를 켜면 그 메시지 대사가 끝날 때까지 작게 반복돼요. 파일은 이 브라우저에만 저장돼요. 다른 기기(폰 등)로 옮길 땐 <b>팩 내보내기</b>로 파일 하나를 만들어서 거기서 <b>팩 불러오기</b> 하면 소리·단어·🔞 설정이 한 번에 들어가요.</div>
+                    <div class="vc_hint">내장 소리보다 먼저 써요. 오른쪽 칸에 이 소리가 나올 <b>영어 단어</b>를 쉼표로 적어주세요 (예: phone ring, ringtone). 🔞를 켜면 성인 효과음이 켜져 있을 때만 나오고, 🔁를 켜면 그 메시지 대사가 끝날 때까지 작게 반복돼요. 아랫줄에서 <b>누구 전용</b>인지(숨소리처럼 사람마다 달라야 하는 소리), 대사와 <b>겹칠지 차례로 나올지</b>를 소리마다 정할 수 있어요. 파일은 이 브라우저에만 저장돼요. 다른 기기(폰 등)로 옮길 땐 <b>팩 내보내기</b>로 파일 하나를 만들어서 거기서 <b>팩 불러오기</b> 하면 소리·단어·🔞 설정이 한 번에 들어가요.</div>
                     <div id="voice_cast_custom_sfx_list" class="vc_custom_sfx_list"></div>
                 </div>
                 <label for="voice_cast_sfx_voice">효과음에 쓸 목소리 (비우면 '성별 모름' 목소리)</label>

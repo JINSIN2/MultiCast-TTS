@@ -1893,9 +1893,34 @@ body.salty .vc_ui {
 
 #voice_cast_settings .vc_custom_sfx_row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
     min-width: 0;
+}
+
+/* second line of an own sound: whose it is, and whether it goes under the voices */
+#voice_cast_settings .vc_custom_sfx_more {
+    flex: 1 1 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding-left: 36px;
+}
+
+#voice_cast_settings .vc_custom_sfx_who {
+    flex: 0 1 12em;
+    min-width: 0;
+}
+
+#voice_cast_settings .vc_custom_sfx_lay {
+    flex: 0 0 auto;
+    opacity: 0.6;
+}
+
+#voice_cast_settings .vc_custom_sfx_lay.vc_on {
+    opacity: 1;
 }
 
 #voice_cast_settings .vc_custom_sfx_name {
@@ -2032,6 +2057,11 @@ body.salty .vc_ui {
     #voice_cast_settings .vc_custom_sfx_words {
         flex: 1 1 100%;
         order: 9;
+    }
+
+    #voice_cast_settings .vc_custom_sfx_more {
+        order: 10;
+        padding-left: 0;
     }
 
     #voice_cast_settings .vc_row > .vc_field[style*="width:auto"] {
