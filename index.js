@@ -83,6 +83,7 @@ const defaultSettings = Object.freeze({
     sfxGenerate: true,       // no sound file fits → let ElevenLabs make the sound from the [tag] (off: such sounds are skipped)
     adultSfx: false,         // 🔞 also tag intimate sounds in adult scenes (kissing, wet sounds, skin slapping …)
     sfxOverlay: false,       // play sound effects under the voices instead of as their own turn
+    customSfxOpen: false,    // 내 효과음 list unfolded in the settings window
     customSfx: [],           // [{ id, name, words }] — user's own sound files (audio kept in IndexedDB, not in settings)          // bundled CC0 sound files first (free, any model); ElevenLabs tag only when nothing fits
     cast: [],        // shared cast (applies to every bot)
     castByBot: {},   // { 'char:<avatar>' | 'group:<id>': [entries] }
@@ -5031,9 +5032,25 @@ function addDefaultPreviewButtons() {
 // 내 효과음 (user sound files)
 const CUSTOM_SFX_MAX_MB = 5;
 
+/** 내 효과음: the list folds under its title (how many there are stays visible). */
+function syncCustomSfxFold() {
+    const s = getSettings();
+    const open = !!s.customSfxOpen;
+    const n = (s.customSfx ?? []).length;
+    $('#voice_cast_settings .vc_custom_sfx').toggleClass('vc_closed', !open);
+    $('#voice_cast_settings .vc_custom_sfx_toggle').attr('aria-expanded', String(open));
+    $('#voice_cast_settings .vc_custom_sfx_count').text(n ? `${n}개` : '없음');
+}
+
+function openCustomSfxList() {
+    getSettings().customSfxOpen = true;
+    syncCustomSfxFold();
+}
+
 function renderCustomSfxList() {
     const list = getSettings().customSfx ?? [];
     const $list = $('#voice_cast_custom_sfx_list').empty();
+    syncCustomSfxFold();
     if (!list.length) {
         $list.append('<div class="vc_hint vc_sub">아직 없어요.</div>');
         return;
@@ -5058,6 +5075,17 @@ function bindCustomSfxUI() {
     const s = getSettings();
     if (!Array.isArray(s.customSfx)) s.customSfx = [];
     renderCustomSfxList();
+    $('#voice_cast_settings .vc_custom_sfx_toggle').on('click keydown', function (e) {
+        if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        s.customSfxOpen = !s.customSfxOpen;
+        save();
+        syncCustomSfxFold();
+    });
+    // new sounds are shown right away
+    $('#voice_cast_custom_sfx_file, #voice_cast_custom_sfx_pack').on('change', function () {
+        if (this.files?.length) { openCustomSfxList(); save(); }
+    });
     $('#voice_cast_custom_sfx_add').on('click', () => $('#voice_cast_custom_sfx_file').trigger('click'));
     $('#voice_cast_custom_sfx_file').on('change', async function () {
         const files = [...(this.files ?? [])];
@@ -6554,7 +6582,7 @@ function settingsHtml() {
                 <div class="vc_hint">내장 소리에 맞는 게 없으면 ElevenLabs [태그]로 만들어요. 이건 Eleven v3 / v4 / v4 Turbo처럼 [태그]를 아는 모델에서만 나와요. 효과음은 대사와 섞지 않고 대본에 🔔 효과음 줄로 따로 들어가서, 편집기에서 고치거나 지울 수 있어요. 켠 뒤 새로 분류하는 메시지부터 들어가요.</div>
                 <div class="vc_custom_sfx">
                     <div class="vc_row vc_custom_sfx_head" style="flex-wrap:wrap;gap:4px">
-                        <b>🎧 내 효과음</b>
+                        <div class="vc_custom_sfx_toggle" role="button" tabindex="0" aria-expanded="false" title="눌러서 목록을 펴거나 접어요"><i class="fa-solid fa-chevron-right"></i><b>🎧 내 효과음</b><span class="vc_custom_sfx_count"></span></div>
                         <div style="display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end">
                             <div id="voice_cast_custom_sfx_add" class="vc_btn" title="내 기기의 소리 파일을 추가해요"><i class="fa-solid fa-plus"></i><span>파일 추가</span></div>
                             <div id="voice_cast_custom_sfx_import" class="vc_btn" title="효과음 팩 파일(.json)을 불러와요 — 소리·단어·🔞 설정이 한 번에 들어가요"><i class="fa-solid fa-file-import"></i><span>팩 불러오기</span></div>
