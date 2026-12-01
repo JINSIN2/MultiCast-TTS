@@ -95,6 +95,7 @@ const defaultSettings = Object.freeze({
     sfxEngine: true,         // with the MultiCast Sound server plugin: missing sounds come from the sound-effect model, not a voice
     soundPluginSeen: false,  // the plugin answered once → look for it again at every start (no request is made before that)
     customSfxOpen: false,    // 내 효과음 list unfolded in the settings window
+    sfxPackState: {},        // 내 효과음 packs: { [pack name]: { off, open } } — '' is "직접 추가"
     customSfx: [],           // [{ id, name, words }] — user's own sound files (audio kept in IndexedDB, not in settings)          // bundled CC0 sound files first (free, any model); ElevenLabs tag only when nothing fits
     cast: [],        // shared cast (applies to every bot)
     castByBot: {},   // { 'char:<avatar>' | 'group:<id>': [entries] }
@@ -667,7 +668,7 @@ function bedLevel(key) {
 function loopSfxNames() {
     const adultOn = !!getSettings().adultSfx;
     return (getSettings().customSfx ?? [])
-        .filter(c => c?.id && c.loop && !isMusicEntry(c) && (adultOn || !c.adult))
+        .filter(c => c?.id && c.loop && !isMusicEntry(c) && (adultOn || !c.adult) && sfxPackOn(c))
         .map(c => String(c.words || c.name || '').split(',')[0].trim().replace(/^~/, ''))
         .filter(Boolean);
 }
@@ -1831,13 +1832,22 @@ function sfxWords(text) {
     return String(text ?? '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
 }
 
+/** The pack an own sound is filed under ('' = 직접 추가), and whether that pack is switched on. */
+const sfxPackOf = (c) => String(c?.pack ?? '');
+function sfxPackState(name) {
+    const s = getSettings();
+    if (!s.sfxPackState || typeof s.sfxPackState !== 'object') s.sfxPackState = {};
+    return s.sfxPackState[name] ?? (s.sfxPackState[name] = {});
+}
+const sfxPackOn = (c) => !getSettings().sfxPackState?.[sfxPackOf(c)]?.off;
+
 /** The user's own sounds as library entries (their keywords, or the name when no keywords). */
 function customSfxLibrary(only = null) {
     // 🔞 sounds only exist while 🔞 성인 효과음 is on: never offered to the AI, never matched otherwise
     const adultOn = !!getSettings().adultSfx;
     const entries = [];
     const byWords = new Map();
-    for (const c of (getSettings().customSfx ?? []).filter(x => x?.id && (adultOn || !x.adult) && (!only || only(x)))) {
+    for (const c of (getSettings().customSfx ?? []).filter(x => x?.id && (adultOn || !x.adult) && sfxPackOn(x) && (!only || only(x)))) {
         const words = String(c.words || c.name || '').split(',').map(w => w.trim()).filter(Boolean);
         // two sounds with the very same words are takes of one sound: the tag picks between them (like the bundled variants)
         const key = words.map(w => w.toLowerCase()).sort().join('|');
@@ -1871,8 +1881,8 @@ function localSfxFor(line) {
     // "일렙으로 생성" picked for this line: skip the files (only while the sound-effect model can be reached)
     if (line.voiceId === SFXGEN_VOICE && sfxGenReady() && getSettings().sfxGenerate !== false) return '';
     // a sound set aside for the character who makes it comes first; one set aside for somebody else is never used
-    const mine = (fx.by ? matchSfx(words, customSfxLibrary(c => sfxOwnerIs(c.who, fx.by))) : '')
-        || matchSfx(words, customSfxLibrary(c => !c.who));
+    const mine = (fx.by ? matchSfx(words, customSfxLibrary(c => sfxOwners(c).some(o => sfxOwnerIs(o, fx.by)))) : '')
+        || matchSfx(words, customSfxLibrary(c => !sfxOwners(c).length));
     if (mine) return mine;
     if (!getSettings().sfxLocal) return '';
     return matchSfx(words, SFX_LIBRARY);
@@ -1890,10 +1900,22 @@ function sfxOwnerIs(who, by) {
     return !!entry && entry === findCastEntry(who);
 }
 
+/**
+ * The characters an own sound is kept for, in the bot (character or group) that is open now. Each bot has its own
+ * list, made from the names of its cast; a sound with nobody listed here is for everyone in this bot.
+ * (`who` is the single name of the first version, which applied to every bot; it stands until the list is edited.)
+ */
+function sfxOwners(c) {
+    const bot = currentBot();
+    const here = bot ? c?.whoBy?.[bot.key] : undefined;
+    if (Array.isArray(here)) return here;
+    return c?.who ? [c.who] : [];
+}
+
 /** Own sounds kept for one character exist (and may be used now) → the classifier is asked to say who makes a sound. */
 function sfxOwnersInUse() {
     const adultOn = !!getSettings().adultSfx;
-    return (getSettings().customSfx ?? []).some(c => c?.id && c.who && !isMusicEntry(c) && (adultOn || !c.adult));
+    return (getSettings().customSfx ?? []).some(c => c?.id && !isMusicEntry(c) && (adultOn || !c.adult) && sfxPackOn(c) && sfxOwners(c).length);
 }
 
 /** Under the voices or in its own turn: the sound's own choice when it has one, else the 겹쳐 재생 switch. */
@@ -5388,25 +5410,74 @@ function renderCustomSfxList() {
         $list.append('<div class="vc_hint vc_sub">아직 없어요.</div>');
         return;
     }
-    for (const c of list) {
-        const $row = $(`
-            <div class="vc_custom_sfx_row" data-id="${escapeHtml(c.id)}">
-                <div class="vc_icon_btn vc_custom_sfx_play fa-solid fa-play" title="들어보기"></div>
-                <input class="vc_field vc_custom_sfx_name" type="text" placeholder="이름" />
-                <input class="vc_field vc_custom_sfx_words" type="text" placeholder="영어 단어 (쉼표로)" />
-                <div class="vc_icon_btn vc_custom_sfx_adult" title="🔞 성인 소리 (🔞 성인 효과음을 켰을 때만 나와요)" style="font-size:0.9em;opacity:${c.adult ? 1 : 0.3};filter:${c.adult ? 'none' : 'grayscale(1)'}">🔞</div>
-                <div class="vc_icon_btn vc_custom_sfx_loop" title="🔁 반복: 켜면 이 소리는 그 메시지 대사가 끝날 때까지 작게 반복돼요" style="font-size:0.9em;opacity:${c.loop ? 1 : 0.3};filter:${c.loop ? 'none' : 'grayscale(1)'}">🔁</div>
-                <div class="vc_icon_btn vc_custom_sfx_del fa-solid fa-trash-can" title="지우기"></div>
-                <div class="vc_custom_sfx_more">
-                    <select class="vc_field vc_custom_sfx_who" title="이 소리를 낼 캐릭터예요. 고르면 그 캐릭터가 내는 소리에만 써요 (숨소리처럼 사람마다 달라야 하는 소리에). 비워 두면 누구에게나 써요.">${customSfxWhoOptions(c.who)}</select>
-                    <div class="vc_btn vc_custom_sfx_lay" role="button" tabindex="0" title="이 소리만 따로 정해요. 기본: '효과음을 대사랑 겹쳐서 재생' 스위치를 따라요 · 겹침: 늘 대사 밑에 깔려요 · 차례: 늘 자기 차례에 따로 나와요">${customSfxLayLabel(c.lay)}</div>
+    const q = String($('#voice_cast_custom_sfx_search').val() ?? '').trim().toLowerCase();
+    const hit = (c) => !q || `${c.name ?? ''} ${c.words ?? ''}`.toLowerCase().includes(q);
+    const packs = customSfxPackNames();
+    for (const name of packs) {
+        const sounds = list.filter(c => sfxPackOf(c) === name);
+        const shown = sounds.filter(hit);
+        if (q && !shown.length) continue;
+        const st = getSettings().sfxPackState?.[name] ?? {};
+        const open = q ? true : !!st.open;
+        const $group = $(`
+            <div class="vc_sfx_pack${open ? '' : ' vc_closed'}${st.off ? ' vc_off' : ''}" data-pack="${escapeHtml(name)}">
+                <div class="vc_sfx_pack_head">
+                    <div class="vc_sfx_pack_toggle" role="button" tabindex="0" aria-expanded="${open}"><i class="fa-solid fa-chevron-right"></i><b></b><span class="vc_custom_sfx_count"></span></div>
+                    <div class="vc_sfx_pack_btns">
+                        <div class="vc_btn vc_sfx_pack_onoff" role="button" tabindex="0" title="이 묶음을 통째로 켜고 꺼요. 꺼 두면 지우지 않고 안 써요">${st.off ? '꺼짐' : '켜짐'}</div>
+                        <div class="vc_btn vc_sfx_pack_export" role="button" tabindex="0" title="이 묶음만 팩 파일로 저장해요"><i class="fa-solid fa-file-export"></i></div>
+                        <div class="vc_btn vc_sfx_pack_del" role="button" tabindex="0" title="이 묶음의 소리를 전부 지워요"><i class="fa-solid fa-trash-can"></i></div>
+                    </div>
                 </div>
+                <div class="vc_sfx_pack_body"></div>
             </div>`);
-        $row.find('.vc_custom_sfx_name').val(c.name ?? '');
-        $row.find('.vc_custom_sfx_words').val(c.words ?? '');
-        $row.find('.vc_custom_sfx_lay').toggleClass('vc_on', !!c.lay);
-        $list.append($row);
+        $group.find('.vc_sfx_pack_toggle b').text(name || '직접 추가');
+        $group.find('.vc_sfx_pack_toggle .vc_custom_sfx_count').text(q ? `${shown.length} / ${sounds.length}개` : `${sounds.length}개`);
+        const $body = $group.find('.vc_sfx_pack_body');
+        if (open) {
+            for (const c of shown) {
+                const $row = $(`
+                    <div class="vc_custom_sfx_row" data-id="${escapeHtml(c.id)}">
+                        <div class="vc_icon_btn vc_custom_sfx_play fa-solid fa-play" title="들어보기"></div>
+                        <input class="vc_field vc_custom_sfx_name" type="text" placeholder="이름" />
+                        <input class="vc_field vc_custom_sfx_words" type="text" placeholder="영어 단어 (쉼표로)" />
+                        <div class="vc_icon_btn vc_custom_sfx_adult" title="🔞 성인 소리 (🔞 성인 효과음을 켰을 때만 나와요)" style="font-size:0.9em;opacity:${c.adult ? 1 : 0.3};filter:${c.adult ? 'none' : 'grayscale(1)'}">🔞</div>
+                        <div class="vc_icon_btn vc_custom_sfx_loop" title="🔁 반복: 켜면 이 소리는 그 메시지 대사가 끝날 때까지 작게 반복돼요" style="font-size:0.9em;opacity:${c.loop ? 1 : 0.3};filter:${c.loop ? 'none' : 'grayscale(1)'}">🔁</div>
+                        <div class="vc_icon_btn vc_custom_sfx_del fa-solid fa-trash-can" title="지우기"></div>
+                        <div class="vc_custom_sfx_more">
+                            <div class="vc_btn vc_custom_sfx_who" role="button" tabindex="0" title="이 깡통(채팅 캐릭터)에서 이 소리를 낼 캐릭터를 골라요. 고르면 그 캐릭터들이 내는 소리에만 써요 (숨소리처럼 사람마다 달라야 하는 소리에). 아무도 안 고르면 누구에게나 써요. 깡통마다 따로 정해요."></div>
+                            <div class="vc_btn vc_custom_sfx_lay" role="button" tabindex="0" title="이 소리만 따로 정해요. 기본: '효과음을 대사랑 겹쳐서 재생' 스위치를 따라요 · 겹침: 늘 대사 밑에 깔려요 · 차례: 늘 자기 차례에 따로 나와요">${customSfxLayLabel(c.lay)}</div>
+                        </div>
+                    </div>`);
+                $row.find('.vc_custom_sfx_name').val(c.name ?? '');
+                $row.find('.vc_custom_sfx_words').val(c.words ?? '');
+                $row.find('.vc_custom_sfx_lay').toggleClass('vc_on', !!c.lay);
+                const owners = sfxOwners(c);
+                $row.find('.vc_custom_sfx_who').text(owners.length ? `🎭 ${owners.join(', ')}` : '🎭 누구나').toggleClass('vc_on', owners.length > 0);
+                $row.find('.vc_custom_sfx_more').prepend(`<select class="vc_field vc_custom_sfx_pack" title="이 소리를 다른 묶음으로 옮겨요">${customSfxPackOptions(name)}</select>`);
+                $body.append($row);
+            }
+        }
+        $list.append($group);
     }
+    if (q && !$list.children().length) $list.append('<div class="vc_hint vc_sub">찾는 소리가 없어요.</div>');
+}
+
+/** Packs in the order they were added, "직접 추가" last. */
+function customSfxPackNames() {
+    const names = [];
+    for (const c of (getSettings().customSfx ?? []).filter(x => !isMusicEntry(x))) {
+        const n = sfxPackOf(c);
+        if (n && !names.includes(n)) names.push(n);
+    }
+    if ((getSettings().customSfx ?? []).some(x => !isMusicEntry(x) && !sfxPackOf(x))) names.push('');
+    return names;
+}
+
+function customSfxPackOptions(current) {
+    const names = customSfxPackNames();
+    if (!names.includes('')) names.push('');
+    return [...names.map(n => `<option value="${escapeHtml(n)}"${n === current ? ' selected' : ''}>📁 ${escapeHtml(n || '직접 추가')}</option>`), '<option value="__new__">＋ 새 묶음…</option>'].join('');
 }
 
 const CUSTOM_SFX_LAYS = ['', 'over', 'turn'];
@@ -5414,17 +5485,41 @@ function customSfxLayLabel(lay) {
     return lay === 'over' ? '겹침' : lay === 'turn' ? '차례' : '겹침: 기본';
 }
 
-/** The characters of the cast, for "whose sound is this". A name saved earlier stays even when it left the cast. */
-function customSfxWhoOptions(selected) {
+/** The first name of every character in the cast of the bot that is open now, for "whose sound is this". */
+function customSfxCastNames() {
     const userName = SillyTavern.getContext().name1;
     const names = [];
     for (const e of allCastEntries()) {
         const n = entryNames(e, userName)[0] ? String(e.names ?? '').split(',')[0].trim() : '';
         if (n && !names.includes(n)) names.push(n);
     }
-    const who = String(selected ?? '');
-    if (who && !names.includes(who)) names.unshift(who);
-    return ['<option value="">누구나</option>', ...names.map(n => `<option value="${escapeHtml(n)}"${n === who ? ' selected' : ''}>🎭 ${escapeHtml(n)} 전용</option>`)].join('');
+    return names;
+}
+
+/** Pick, for the bot that is open now, which of its characters a sound is kept for. */
+async function pickCustomSfxOwners(c) {
+    const bot = currentBot();
+    if (!bot) { toastr.info('캐릭터나 그룹 채팅을 연 다음에 골라 주세요. 깡통마다 따로 정해요.', 'MultiCast TTS'); return false; }
+    const chosen = sfxOwners(c);
+    const names = customSfxCastNames();
+    for (const n of chosen) if (!names.includes(n)) names.push(n);
+    if (!names.length) { toastr.info('이 깡통의 캐스트에 캐릭터가 없어요. 🎭 목소리 · 캐스트에서 먼저 넣어 주세요.', 'MultiCast TTS'); return false; }
+    const ctx = SillyTavern.getContext();
+    const $box = $(`<div style="text-align:left">
+        <h3 style="margin-top:0">${escapeHtml(c.name || c.words || '이 소리')}</h3>
+        <div class="vc_hint vc_sub" style="margin-bottom:8px">${escapeHtml(bot.name)}에서 이 소리를 낼 캐릭터를 골라요. 아무도 안 고르면 누구에게나 써요.</div>
+        ${names.map(n => `<label class="vc_check" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" value="${escapeHtml(n)}"${chosen.includes(n) ? ' checked' : ''}><span>🎭 ${escapeHtml(n)}</span></label>`).join('')}
+    </div>`);
+    const popup = new ctx.Popup($box, ctx.POPUP_TYPE.CONFIRM, '', { okButton: '저장', cancelButton: '취소' });
+    const result = await popup.show();
+    if (result !== ctx.POPUP_RESULT.AFFIRMATIVE) return false;
+    const picked = $box.find('input:checked').map((_, el) => String(el.value)).get();
+    if (!c.whoBy || typeof c.whoBy !== 'object') c.whoBy = {};
+    c.whoBy[bot.key] = picked;
+    delete c.who; // the old single name for every bot is replaced by this bot's own list
+    save();
+    setTimeout(updateInlinePrompt, 0);
+    return true;
 }
 
 let bgmPreview = null;
@@ -5575,13 +5670,79 @@ function bindCustomSfxUI() {
             toastr.success(`내 효과음 ${added}개를 추가했어요. 영어 단어를 확인해 주세요.`, 'MultiCast TTS');
         }
     });
-    $('#voice_cast_custom_sfx_export').on('click', exportSfxPack);
+    $('#voice_cast_custom_sfx_export').on('click', () => exportSfxPack());
     $('#voice_cast_custom_sfx_import').on('click', () => $('#voice_cast_custom_sfx_pack').trigger('click'));
     $('#voice_cast_custom_sfx_pack').on('change', async function () {
         const file = this.files?.[0];
         this.value = '';
         if (file) await importSfxPack(file);
     });
+    let searchTimer = 0;
+    $('#voice_cast_custom_sfx_search').on('input', () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(renderCustomSfxList, 200);
+    });
+    const packOfRow = (el) => String($(el).closest('.vc_sfx_pack').attr('data-pack') ?? '');
+    const notKey = (e) => e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ';
+    $('#voice_cast_custom_sfx_list')
+        .on('click keydown', '.vc_sfx_pack_toggle', function (e) {
+            if (notKey(e)) return;
+            e.preventDefault();
+            const st = sfxPackState(packOfRow(this));
+            st.open = !st.open;
+            save();
+            renderCustomSfxList();
+        })
+        .on('click keydown', '.vc_sfx_pack_onoff', function (e) {
+            if (notKey(e)) return;
+            e.preventDefault();
+            const st = sfxPackState(packOfRow(this));
+            st.off = !st.off;
+            save();
+            renderCustomSfxList();
+            setTimeout(updateInlinePrompt, 0);
+        })
+        .on('click keydown', '.vc_sfx_pack_export', function (e) {
+            if (notKey(e)) return;
+            e.preventDefault();
+            exportSfxPack(packOfRow(this));
+        })
+        .on('click keydown', '.vc_sfx_pack_del', async function (e) {
+            if (notKey(e)) return;
+            e.preventDefault();
+            const name = packOfRow(this);
+            const gone = s.customSfx.filter(c => !isMusicEntry(c) && sfxPackOf(c) === name);
+            if (!gone.length) return;
+            const ok = await SillyTavern.getContext().Popup.show.confirm(`"${escapeHtml(name || '직접 추가')}" 묶음을 지울까요?`, `소리 ${gone.length}개가 지워져요. 되돌릴 수 없어요. 팩 파일로 받아 둔 적이 있으면 다시 불러올 수 있어요.`);
+            if (!ok) return;
+            const ids = new Set(gone.map(c => String(c.id)));
+            s.customSfx = s.customSfx.filter(c => !ids.has(String(c.id)));
+            if (s.sfxPackState) delete s.sfxPackState[name];
+            save();
+            for (const id of ids) {
+                await getCustomSfxStore()?.removeItem(id).catch(() => {});
+                const k = SFX_KEY_PREFIX + CUSTOM_SFX_PREFIX + id;
+                if (memoryUrls.has(k)) { URL.revokeObjectURL(memoryUrls.get(k)); memoryUrls.delete(k); }
+            }
+            renderCustomSfxList();
+            setTimeout(updateInlinePrompt, 0);
+        })
+        .on('change', '.vc_custom_sfx_pack', async function () {
+            const id = $(this).closest('.vc_custom_sfx_row').data('id');
+            const c = s.customSfx.find(x => String(x.id) === String(id));
+            if (!c) return;
+            let to = String(this.value ?? '');
+            if (to === '__new__') {
+                const typed = await SillyTavern.getContext().Popup.show.input('새 묶음 이름', '이 소리를 넣을 묶음 이름을 적어 주세요.', '');
+                to = String(typed ?? '').trim().slice(0, 60);
+                if (!to) { renderCustomSfxList(); return; }
+            }
+            if (to) c.pack = to; else delete c.pack;
+            sfxPackState(to).open = true;
+            save();
+            renderCustomSfxList();
+            setTimeout(updateInlinePrompt, 0);
+        });
     $('#voice_cast_custom_sfx_list, #voice_cast_bgm_list')
         .on('input change', '.vc_custom_sfx_name, .vc_custom_sfx_words', function () {
             const id = $(this).closest('.vc_custom_sfx_row').data('id');
@@ -5601,14 +5762,16 @@ function bindCustomSfxUI() {
             $(this).css({ opacity: c.adult ? 1 : 0.3, filter: c.adult ? 'none' : 'grayscale(1)' });
             setTimeout(updateInlinePrompt, 0);
         })
-        .on('change', '.vc_custom_sfx_who', function () {
+        .on('click keydown', '.vc_custom_sfx_who', async function (e) {
+            if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
             const id = $(this).closest('.vc_custom_sfx_row').data('id');
             const c = s.customSfx.find(x => String(x.id) === String(id));
             if (!c) return;
-            const who = String(this.value ?? '').trim();
-            if (who) c.who = who; else delete c.who;
-            save();
-            setTimeout(updateInlinePrompt, 0);
+            if (await pickCustomSfxOwners(c)) {
+                const owners = sfxOwners(c);
+                $(this).text(owners.length ? `🎭 ${owners.join(', ')}` : '🎭 누구나').toggleClass('vc_on', owners.length > 0);
+            }
         })
         .on('click keydown', '.vc_custom_sfx_lay', function (e) {
             if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
@@ -5688,8 +5851,10 @@ function dataUrlToBlob(dataUrl) {
     return new Blob([bytes], { type });
 }
 
-async function exportSfxPack() {
-    const list = getSettings().customSfx ?? [];
+/** All own sounds (each keeps its pack), or the sounds of one pack ('' = 직접 추가) as a pack of that name. */
+async function exportSfxPack(onlyPack = null) {
+    const one = typeof onlyPack === 'string';
+    const list = (getSettings().customSfx ?? []).filter(c => !one || (!isMusicEntry(c) && sfxPackOf(c) === onlyPack));
     const st = getCustomSfxStore();
     if (!list.length || !st) {
         toastr.info('내보낼 내 효과음이 없어요.', 'MultiCast TTS');
@@ -5700,7 +5865,7 @@ async function exportSfxPack() {
         try {
             const blob = await st.getItem(c.id);
             if (!blob) continue;
-            sounds.push({ name: c.name ?? '', words: c.words ?? '', adult: !!c.adult, loop: !!c.loop, ...(c.music ? { music: true } : {}), ...(c.who ? { who: c.who } : {}), ...(c.lay ? { lay: c.lay } : {}), data: await blobToDataUrl(blob) });
+            sounds.push({ name: c.name ?? '', words: c.words ?? '', adult: !!c.adult, loop: !!c.loop, ...(c.music ? { music: true } : {}), ...(c.lay ? { lay: c.lay } : {}), ...(!one && c.pack ? { pack: c.pack } : {}), data: await blobToDataUrl(blob) });
         } catch (e) {
             console.warn(LOG, 'pack export: skipped', c.name, e);
         }
@@ -5709,12 +5874,13 @@ async function exportSfxPack() {
         toastr.warning('소리 파일을 읽지 못했어요.', 'MultiCast TTS');
         return;
     }
-    const json = JSON.stringify({ format: SFX_PACK_FORMAT, version: 1, sounds });
+    const json = JSON.stringify({ format: SFX_PACK_FORMAT, version: 1, ...(one && onlyPack ? { name: onlyPack } : {}), sounds });
     const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
     const a = document.createElement('a');
     const d = new Date();
     a.href = url;
-    a.download = `MultiCast_SFX_${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}.json`;
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    a.download = one && onlyPack ? `MultiCast_SFX_${safeFileName(onlyPack).slice(0, 40) || 'pack'}.json` : `MultiCast_SFX_${stamp}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -5740,15 +5906,17 @@ async function importSfxPack(file) {
         toastr.error('MultiCast TTS 효과음 팩 파일이 아니에요.', 'MultiCast TTS');
         return;
     }
+    // the pack's own name, else the file's name without "MultiCast_SFX_" and the extension
+    const packName = String(pack.name ?? '').trim().slice(0, 60)
+        || String(file.name ?? '').replace(/\.[^.]+$/, '').replace(/^MultiCast_SFX_/i, '').replace(/_/g, ' ').trim().slice(0, 60);
     let added = 0;
     let skipped = 0;
     for (const snd of pack.sounds) {
         const name = String(snd?.name ?? '').slice(0, 80);
         const words = String(snd?.words ?? '').slice(0, 300);
         // already have the same sound (same name + words) → skip, so loading a pack twice doesn't double it
-        const who = String(snd?.who ?? '').trim().slice(0, 80);
         const lay = snd?.lay === 'over' || snd?.lay === 'turn' ? snd.lay : '';
-        if (s.customSfx.some(c => (c.name ?? '') === name && (c.words ?? '') === words && (c.who ?? '') === who)) { skipped++; continue; }
+        if (s.customSfx.some(c => (c.name ?? '') === name && (c.words ?? '') === words)) { skipped++; continue; }
         const blob = dataUrlToBlob(snd?.data);
         if (!blob || !/^audio\//.test(blob.type) || blob.size > CUSTOM_SFX_MAX_MB * 1024 * 1024) { skipped++; continue; }
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -5759,7 +5927,8 @@ async function importSfxPack(file) {
             skipped++;
             continue;
         }
-        s.customSfx.push({ id, name, words, ...(snd?.adult ? { adult: true } : {}), ...(snd?.loop ? { loop: true } : {}), ...(snd?.music ? { music: true } : {}), ...(who ? { who } : {}), ...(lay ? { lay } : {}) });
+        const into = snd?.music ? '' : String(snd?.pack ?? packName).trim().slice(0, 60);
+        s.customSfx.push({ id, name, words, ...(snd?.adult ? { adult: true } : {}), ...(snd?.loop ? { loop: true } : {}), ...(snd?.music ? { music: true } : {}), ...(lay ? { lay } : {}), ...(into ? { pack: into } : {}) });
         added++;
     }
     save();
@@ -8457,12 +8626,13 @@ function settingsHtml() {
                         <div style="display:flex;flex-wrap:wrap;gap:4px;justify-content:flex-end">
                             <div id="voice_cast_custom_sfx_add" class="vc_btn" title="내 기기의 소리 파일을 추가해요"><i class="fa-solid fa-plus"></i><span>파일 추가</span></div>
                             <div id="voice_cast_custom_sfx_import" class="vc_btn" title="효과음 팩 파일(.json)을 불러와요 — 소리·단어·🔞 설정이 한 번에 들어가요"><i class="fa-solid fa-file-import"></i><span>팩 불러오기</span></div>
-                            <div id="voice_cast_custom_sfx_export" class="vc_btn" title="내 효과음 전부를 팩 파일 하나로 저장해요 — 다른 기기에서 불러오기로 옮길 수 있어요"><i class="fa-solid fa-file-export"></i><span>팩 내보내기</span></div>
+                            <div id="voice_cast_custom_sfx_export" class="vc_btn" title="내 효과음 전부를 묶음째로 파일 하나에 저장해요 — 다른 기기에서 불러오기로 옮길 수 있어요. 팩 하나만 내보내려면 그 묶음 줄의 내보내기를 눌러요"><i class="fa-solid fa-file-export"></i><span>팩 내보내기</span></div>
                         </div>
                         <input id="voice_cast_custom_sfx_file" type="file" accept="audio/*" multiple hidden />
                         <input id="voice_cast_custom_sfx_pack" type="file" accept=".json,application/json" hidden />
                     </div>
-                    <div class="vc_hint">내장 소리보다 먼저 써요. 오른쪽 칸에 이 소리가 나올 <b>영어 단어</b>를 쉼표로 적어주세요 (예: phone ring, ringtone). 🔞를 켜면 성인 효과음이 켜져 있을 때만 나오고, 🔁를 켜면 그 메시지 대사가 끝날 때까지 작게 반복돼요. 아랫줄에서 <b>누구 전용</b>인지(숨소리처럼 사람마다 달라야 하는 소리), 대사와 <b>겹칠지 차례로 나올지</b>를 소리마다 정할 수 있어요. 파일은 이 브라우저에만 저장돼요. 다른 기기(폰 등)로 옮길 땐 <b>팩 내보내기</b>로 파일 하나를 만들어서 거기서 <b>팩 불러오기</b> 하면 소리·단어·🔞 설정이 한 번에 들어가요.</div>
+                    <div class="vc_hint">내장 소리보다 먼저 써요. 오른쪽 칸에 이 소리가 나올 <b>영어 단어</b>를 쉼표로 적어주세요 (예: phone ring, ringtone). 🔞를 켜면 성인 효과음이 켜져 있을 때만 나오고, 🔁를 켜면 그 메시지 대사가 끝날 때까지 작게 반복돼요. 아랫줄에서 <b>누구 소리</b>인지(숨소리처럼 사람마다 달라야 하는 소리, 깡통마다 따로), 대사와 <b>겹칠지 차례로 나올지</b>를 소리마다 정할 수 있어요. 파일은 이 브라우저에만 저장돼요. 다른 기기(폰 등)로 옮길 땐 <b>팩 내보내기</b>로 파일 하나를 만들어서 거기서 <b>팩 불러오기</b> 하면 소리·단어·🔞 설정이 한 번에 들어가요.</div>
+                    <input id="voice_cast_custom_sfx_search" type="search" class="vc_field vc_custom_sfx_search" placeholder="🔍 이름이나 영어 단어로 찾기" />
                     <div id="voice_cast_custom_sfx_list" class="vc_custom_sfx_list"></div>
                 </div>
                 <label for="voice_cast_sfx_voice">효과음에 쓸 목소리 (비우면 '성별 모름' 목소리)</label>
@@ -9813,6 +9983,7 @@ jQuery(async () => {
         setTimeout(markAllScriptButtons, 400);
         ensureBotCast();
         renderCastList();
+        renderCustomSfxList(); // "누구 소리" is kept per bot
         updateSoloUI();
         updateInlinePrompt();
         setTimeout(() => document.querySelectorAll('#chat .mes .mes_text').forEach(hideVoiceTagText), 300);

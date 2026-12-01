@@ -1910,8 +1910,17 @@ body.salty .vc_ui {
 }
 
 #voice_cast_settings .vc_custom_sfx_who {
-    flex: 0 1 12em;
+    flex: 0 1 auto;
     min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap !important;
+    opacity: 0.6;
+}
+
+#voice_cast_settings .vc_custom_sfx_who.vc_on {
+    opacity: 1;
 }
 
 #voice_cast_settings .vc_custom_sfx_lay {
@@ -2340,4 +2349,86 @@ body.salty .vc_ui {
 
 #voice_cast_settings .vc_song_kept_row > .vc_btn {
     flex: 0 0 auto;
+}
+
+/* ---- 내 효과음: packs ---- */
+#voice_cast_settings .vc_custom_sfx_search {
+    width: 100%;
+    margin-top: 8px;
+}
+
+#voice_cast_settings .vc_custom_sfx.vc_closed > .vc_custom_sfx_search {
+    display: none !important;
+}
+
+#voice_cast_settings .vc_sfx_pack {
+    border: 1px solid var(--vc-line);
+    border-radius: var(--vc-radius);
+    padding: 6px 8px;
+    min-width: 0;
+}
+
+#voice_cast_settings .vc_sfx_pack.vc_off .vc_sfx_pack_toggle,
+#voice_cast_settings .vc_sfx_pack.vc_off .vc_sfx_pack_body {
+    opacity: 0.5;
+}
+
+#voice_cast_settings .vc_sfx_pack_head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+}
+
+#voice_cast_settings .vc_sfx_pack_toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    cursor: pointer;
+    user-select: none;
+    padding: 4px 0;
+}
+
+#voice_cast_settings .vc_sfx_pack_toggle b {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap !important;
+}
+
+#voice_cast_settings .vc_sfx_pack_toggle > i {
+    font-size: 0.75em;
+    width: 1em;
+    opacity: 0.7;
+    transition: transform 0.15s ease;
+}
+
+#voice_cast_settings .vc_sfx_pack_toggle[aria-expanded="true"] > i {
+    transform: rotate(90deg);
+}
+
+#voice_cast_settings .vc_sfx_pack_btns {
+    display: flex;
+    gap: 4px;
+    flex: 0 0 auto;
+}
+
+#voice_cast_settings .vc_sfx_pack.vc_closed > .vc_sfx_pack_body {
+    display: none;
+}
+
+#voice_cast_settings .vc_sfx_pack_body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+#voice_cast_settings .vc_custom_sfx_more > .vc_custom_sfx_pack {
+    flex: 0 1 10em;
+    min-width: 0;
+    width: auto;
 }
