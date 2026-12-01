@@ -700,6 +700,7 @@ function sfxContextRules(form) {
         `- Sound extras — ONLY when the narration says so, added after a comma: a count stated for THAT sound ("knocked three times" → ${tag('knock, x3')}, at most x4); "soft" for a distant, faint or muffled sound and "loud" for a violent one (${tag('thunder, soft')}); seconds for a sound that clearly keeps going for a while ("typed for a while" → ${tag('typing, 4s')}, 2 to 8); "ongoing" for a steady background sound that continues through the scene and past this message (rain, a crackling fire, a running engine → ${tag('rain, ongoing')}); "fast" or "slow" for the pace of a repeating sound when the narration says it speeds up or slows down (${tag('bed creak, fast')}). No extras by default; never stretch a single impact into a long sound.`,
         `- When a sound that was going on clearly ENDS in the narration — the action stops, they pull apart, the scene or place changes, time skips, the rain lets up — add the sound ${tag('stop')} at that point (or ${tag('stop: rain')} to end only that one). This applies to "ongoing" sounds, also ones from the previous message${loops.length ? `, and to these sounds, which repeat until stopped: ${loops.join(', ')}` : ''}. It does not count toward the limit. If such a sound simply continues to the end of the message, add nothing.`,
         '- Never add a sound for something that does not actually happen: negations ("did not slam the door"), wishes, plans, possibilities, comparisons, metaphors, memories, or sounds that are only mentioned in dialogue.',
+        `- Name the thing that MAKES the sound first; add where it happens only when that changes how it sounds, after "on" / "in" / "across": ${tag('footsteps on wooden floor')}, ${tag('footsteps in the rain')}, ${tag('knock on the window')}. The place or weather never replaces the sound itself: walking in the rain is ${tag('footsteps in the rain')}, not ${tag('rain')}.`,
         ...musicRules(tag),
     ];
 }
@@ -1130,6 +1131,7 @@ function inlineTagInstruction() {
             `- Where the narration describes a distinct audible sound (a door slam, footsteps, a gunshot, thunder …), put <sfx n="door slam"/> right at that spot — ONE short English sound tag. At most ${sfxLimit()} per reply.`,
             ...(s.adultSfx ? ['- In adult scenes (all characters adults), also mark intimate sounds the same way: kiss, wet squelch, slurp, lick, skin slap, bed creak, panting, sheets rustle.'] : []),
             ...(customSfxLibrary().length ? [`- Prefer these sound tags when one fits: ${customSfxLibrary().flatMap(e => e.words.filter(w => !w.startsWith('~'))).slice(0, 40).join(', ')}.`] : []),
+            '- Name the thing that MAKES the sound first; add where it happens only when it changes the sound: <sfx n="footsteps on wooden floor"/>, <sfx n="footsteps in the rain"/> (never just "rain" for someone walking in it).',
             `- Only when the narration says so, add after a comma inside n: a stated count (<sfx n="knock, x3"/>), or "soft" / "loud". When a background or repeating sound${loopSfxNames().length ? ` (${loopSfxNames().join(', ')})` : ''} clearly ends, put <sfx n="stop"/> there. No sound for things that do not actually happen.`,
         ] : []),
         ...inlineActingNotes(),
@@ -1728,10 +1730,12 @@ const SFX_LIBRARY = [
     { files: ['door_close'], words: ['door close', 'door closing', 'door shut', 'closing door', 'door click'] },
     { files: ['door_open', 'door_open_2'], words: ['door open', 'opening door', 'door swing', '~door'] },
     { files: ['knock', 'knock_2'], words: ['knock', 'rap on', 'tapping on door'] },
-    { files: ['footsteps_wood'], words: ['wooden floor', 'floorboard', 'stairs', 'creaking floor'] },
-    { files: ['footsteps_wet'], words: ['wet footsteps', 'puddle', 'splashing steps'] },
-    { files: ['running'], words: ['running', 'run', 'sprint', 'rushing', 'hurried footsteps'] },
-    { files: ['footsteps'], words: ['footstep', 'steps', 'walking', 'pacing', '~approach'] },
+    // "family": a sound named after the place ("on wooden floor", "in the rain") may only refine a sound of the same family
+    // "place": words that count only after a step sound ("footsteps in the rain"), never on their own ("rain" stays rain)
+    { files: ['footsteps_wood'], family: 'steps', words: ['wooden floor', 'floorboard', 'stairs', 'creaking floor'], place: ['wood', 'wooden', 'floorboard', 'stair', 'staircase', 'deck'] },
+    { files: ['footsteps_wet'], family: 'steps', words: ['wet footsteps', 'wet steps', 'puddle', 'splashing steps'], place: ['rain', 'puddle', 'mud', 'water', 'wet', 'swamp'] },
+    { files: ['running'], family: 'steps', words: ['running', 'run', 'sprint', 'rushing', 'hurried footsteps'] },
+    { files: ['footsteps'], family: 'steps', words: ['footstep', 'steps', 'walking', 'pacing', '~approach'] },
     { files: ['glass_break', 'glass_break_2'], words: ['shatter', 'glass break', 'breaking glass', 'window break', 'glass crash'] },
     { files: ['glass_clink'], words: ['clink', 'cheers', 'glasses', 'toast'] },
     { files: ['shotgun'], words: ['shotgun'] },
@@ -1762,7 +1766,7 @@ const SFX_LIBRARY = [
     { files: ['wind'], words: ['wind', 'breeze', 'howl', 'gust'] },
     { files: ['whoosh'], words: ['whoosh', 'swish', 'swoosh', 'swing', 'swipe'] },
 ];
-const SFX_TAG_HINT = 'rain, heavy rain, phone ringing, phone vibrating, alarm beeping, notification, heartbeat, door creaking, door slam, door opening, door closing, knock, footsteps, running, glass shattering, glasses clink, gunshot, pistol shot, shotgun, bullet hit, explosion, thunder, bell, gong, unlock, keys, paper rustling, splash, switch click, dishes, pot, metal clang, box opening, pick up, drop, smash, impact, punch, thud, wood cracking, stones, wind, whoosh';
+const SFX_TAG_HINT = 'rain, heavy rain, phone ringing, phone vibrating, alarm beeping, notification, heartbeat, door creaking, door slam, door opening, door closing, knock, footsteps, footsteps on wooden floor, wet footsteps, running, glass shattering, glasses clink, gunshot, pistol shot, shotgun, bullet hit, explosion, thunder, bell, gong, unlock, keys, paper rustling, splash, switch click, dishes, pot, metal clang, box opening, pick up, drop, smash, impact, punch, thud, wood cracking, stones, wind, whoosh';
 
 /**
  * A sound line's text is "[name]" plus optional extras after commas, written by the AI or by hand:
@@ -1867,11 +1871,31 @@ function localSfxFor(line) {
 
 const SFX_JOINERS = / (and|then|followed by|while) /;
 
+// words that start the "where" part of a sound tag: "footsteps | in the rain", "knock | on the window"
+const SFX_PLACE_WORDS = new Set(['in', 'on', 'at', 'across', 'through', 'over', 'under', 'along', 'near', 'inside', 'outside', 'behind', 'from', 'against', 'during']); // not "into" or "up": they belong to sounds ("crash into", "pick up")
+
+/**
+ * The file for a sound tag. What makes the sound is named first and wins: the place after "in / on / across …" may
+ * only pick a closer variant of that same sound ("footsteps on wooden floor" → wooden steps), never a different
+ * sound ("footsteps in the rain" stays footsteps, not rain). A tag with no place part is matched as a whole.
+ */
 function matchSfx(words, library) {
+    const cut = words.findIndex((w, i) => i > 0 && SFX_PLACE_WORDS.has(w));
+    if (cut < 0) return matchSfxIn(words, library).file;
+    const head = matchSfxIn(words.slice(0, cut), library);
+    if (head.blocked) return '';
+    if (!head.entry) return matchSfxIn(words, library).file; // "the sound of rain": nothing before the place word
+    const whole = matchSfxIn(words, library, head.entry.family ? (e => e === head.entry || e.family === head.entry.family) : (e => e === head.entry));
+    // the place has to point clearly at a closer variant; on a tie the sound that was named stays
+    return whole.file && whole.score > head.score ? whole.file : head.file;
+}
+
+function matchSfxIn(words, library, allow = null) {
     let best = null;
     let bestScore = 0;
     for (const entry of library) {
-        for (const raw of entry.words) {
+        if (allow && entry.files.length && !allow(entry)) continue;
+        for (const raw of allow ? [...entry.words, ...(entry.place ?? [])] : entry.words) {
             const weak = raw.startsWith('~');
             const phrase = sfxWords(raw);
             if (!phrase.length) continue; // e.g. a Korean-only name: nothing to match on
@@ -1885,17 +1909,17 @@ function matchSfx(words, library) {
                 }
             }
             if (!hit) continue;
-            if (!entry.files.length) return '';
+            if (!entry.files.length) return { file: '', entry: null, blocked: true, score: 0 };
             // an exact word wins over a word that only starts the same ("spanking" → the 'spanking' sound, not 'spank')
             const score = phrase.length * (weak ? 0.5 : 1) + (exact ? 0.25 : 0);
             if (score > bestScore) { bestScore = score; best = entry; }
         }
     }
-    if (!best) return '';
+    if (!best) return { file: '', entry: null, blocked: false, score: 0 };
     // same tag → same variant every time
     let h = 0;
     for (const ch of words.join(' ')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    return best.files[h % best.files.length];
+    return { file: best.files[h % best.files.length], entry: best, blocked: false, score: bestScore };
 }
 
 const CUSTOM_SFX_PREFIX = 'custom:';
