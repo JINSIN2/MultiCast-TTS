@@ -196,7 +196,7 @@ function tagRule(key, empty) {
     return [
         `- ${key}: a short English delivery tag for voice acting, describing HOW the line is said. Usually ONE word for the feeling. Add a second part after a comma ONLY when the text clearly shows both a feeling and a manner of speaking, e.g. "anxious, whispering", "playful, softly", "bitter, slowly". Never put two feelings, or two parts that pull against each other, in one tag. ${empty}`,
         '  feelings: soft, warm, calm, peaceful, content, firm, serious, irritated, frustrated, stressed, amused, teasing, playful, hesitant, nervous, anxious, vulnerable, threatened, sad, wistful, despairing, tired, bored, distant, sarcastic, cold, bitter, flustered, confused, curious, thoughtful, proud, excited, amazed, angry, scared, pleading',
-        '  manners: whispering, softly, quietly, hushed, barely audible, shouting, booming, slowly, rushed, snappy, drawn out, laughing, sighing, crying, gasps, clears throat',
+        '  manners: whispering, softly, quietly, hushed, barely audible, shouting, booming, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, chuckles, giggles, snorts, stifling laughter, sighing, exhales sharply, inhales deeply, gasps, clears throat, crying, sobbing, starts crying',
     ].join('\n');
 }
 
