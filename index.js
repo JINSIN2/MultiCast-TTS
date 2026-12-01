@@ -10,8 +10,8 @@ const LOG = '[MultiCast TTS]';
 const ELEVENLABS_HISTORY_URL = 'https://elevenlabs.io/app/speech-synthesis/text-to-speech';
 
 const MODELS = [
-    { id: 'eleven_v4', label: 'Eleven v4 (오디오 태그 O)', tags: true },
-    { id: 'eleven_v4_turbo', label: 'Eleven v4 Turbo (오디오 태그 O)', tags: true },
+    { id: 'eleven_v4', label: 'Eleven v4 (오디오 태그 O)', tags: true, v4: true },
+    { id: 'eleven_v4_turbo', label: 'Eleven v4 Turbo (오디오 태그 O)', tags: true, v4: true },
     { id: 'eleven_v3', label: 'Eleven v3 (오디오 태그 O)', tags: true, snapStability: true },
     { id: 'eleven_multilingual_v2', label: 'Multilingual v2 (태그 X)', tags: false },
     { id: 'eleven_flash_v2_5', label: 'Flash v2.5 (태그 X)', tags: false },
@@ -58,6 +58,7 @@ const defaultSettings = Object.freeze({
     stability: 0.5,
     similarity: 0.75,
     useTags: true,
+    v4Tags: true, // v4 models: every direction of a line in one bracket, two-part tags from the classifier
     thoughtTag: 'whispering',
     concurrency: 2,
     volume: 1,
@@ -175,7 +176,28 @@ function save() {
 
 function modelInfo(id) {
     // Unknown (custom-typed) models: assume audio tags work — the "use tags" checkbox still controls it.
-    return MODELS.find(m => m.id === id) ?? { id, label: id, tags: true, snapStability: /^eleven_v3/.test(id) };
+    return MODELS.find(m => m.id === id) ?? { id, label: id, tags: true, snapStability: /^eleven_v3/.test(id), v4: /^eleven_v4/.test(id) };
+}
+
+/**
+ * v4-style tags: one bracket holds every direction for the line ("[soft-spoken, anxious, whispering]"),
+ * and a line's own tag may have two parts (a feeling and a manner). Older tag models keep one bracket per tag.
+ */
+function v4Tags() {
+    const s = getSettings();
+    return !!s.useTags && s.v4Tags !== false && !!modelInfo(s.model).v4;
+}
+
+/** The classifier's rule for a line's delivery tag. `key` is how the field is written in that output format. */
+function tagRule(key, empty) {
+    if (!v4Tags()) {
+        return `- ${key}: ONE short English delivery tag for voice acting, describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sarcastic, cold, flustered, excited, laughing, sighing, whispering, angry, shouting, crying, pleading. ${empty}`;
+    }
+    return [
+        `- ${key}: a short English delivery tag for voice acting, describing HOW the line is said. Usually ONE word for the feeling. Add a second part after a comma ONLY when the text clearly shows both a feeling and a manner of speaking, e.g. "anxious, whispering", "playful, softly", "bitter, slowly". Never put two feelings, or two parts that pull against each other, in one tag. ${empty}`,
+        '  feelings: soft, warm, calm, firm, serious, irritated, amused, teasing, playful, hesitant, nervous, anxious, sad, wistful, tired, bored, sarcastic, cold, bitter, flustered, confused, curious, thoughtful, proud, excited, amazed, angry, scared, pleading',
+        '  manners: whispering, softly, quietly, hushed, shouting, slowly, rushed, drawn out, laughing, sighing, crying',
+    ].join('\n');
 }
 
 function isPresetModel(id) {
@@ -275,6 +297,7 @@ function rangeInfo(entry) {
 /** Emotion words from the ladders — only these get softened/strengthened. */
 const EMOTION_WORDS = new Set(['firm', 'irritated', 'angry', 'furious', 'shouting', 'stern', 'annoyed', 'wistful', 'subdued', 'sad', 'tearful',
     'crying', 'sobbing', 'warm', 'amused', 'cheerful', 'laughing', 'ecstatic', 'excited', 'uneasy', 'hesitant', 'nervous', 'scared',
+    'anxious', 'stressed', 'mad', 'aggressive', 'amazed', 'playful', 'proud', 'desperate',
     'panicked', 'screaming', 'surprised', 'startled', 'shocked', 'tender', 'loving', 'passionate', 'frustrated', 'upset', 'cold', 'bitter']);
 
 /**
@@ -286,10 +309,15 @@ function shapeTag(tag, line) {
     if (!t || line?.type === 'sfx') return t;
     const entry = findCastEntry(line?.speaker);
     const { range, own } = rangeInfo(entry);
-    if (!own || !EMOTION_WORDS.has(t.toLowerCase())) return t;
-    if (range <= 1) return `faintly ${t}, holding it back`;
-    if (range === 2) return `slightly ${t}, restrained`;
-    if (range >= 5) return `very ${t}`;
+    // a two-part tag ("anxious, whispering"): the feeling is shaped, the manner stays as it is
+    const cut = t.indexOf(',');
+    const feel = (cut < 0 ? t : t.slice(0, cut)).trim();
+    const rest = cut < 0 ? '' : t.slice(cut + 1).trim();
+    if (!own || !EMOTION_WORDS.has(feel.toLowerCase())) return t;
+    const tail = rest ? `, ${rest}` : '';
+    if (range <= 1) return `faintly ${feel}, holding it back${tail}`;
+    if (range === 2) return `slightly ${feel}, restrained${tail}`;
+    if (range >= 5) return `very ${feel}${tail}`;
     return t;
 }
 
@@ -584,7 +612,7 @@ function buildClassifierPromptFrom(known, userName, text, prevText) {
             : '- "text": copy the line EXACTLY as written, in its original language, without the surrounding quotes or asterisks. Never translate, summarize, censor, or add words. Remove any narration that interrupts a line.',
         `- "speaker": who says/thinks it. Use the exact name from the known characters list when it matches. The user's character is "${userName}" — in impersonation-style messages the user's character may also speak. Unnamed side characters get a short descriptive English label (e.g. "waiter", "old man"). Use "unknown" only if truly impossible to tell.`,
         '- "gender": "m", "f", or "u". Infer from names, pronouns, honorifics, and context. Use the gender given in the known characters list when available.',
-        '- "tag": ONE short English delivery tag for voice acting, describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sarcastic, cold, flustered, excited, laughing, sighing, whispering, angry, shouting, crying, pleading. Use "" for neutral delivery.',
+        tagRule('"tag"', 'Use "" for neutral delivery.'),
         '- Match the intensity actually written in the text — do not exaggerate. When unsure between two steps, pick the lower one.',
         `- Every speaker has an emotional range from 1 (very restrained) to 5 (very expressive). Characters in the known list show theirs; anyone else uses ${GLOBAL_RANGE[s.emotionLevel] ?? 3}/5.`,
         EMOTION_LADDERS,
@@ -875,7 +903,7 @@ function buildFastPrompt(text, segs, prevText, userName) {
         'Rules:',
         `- speaker: use the exact name from the known characters list when it matches. The user's character is "${userName}" — in impersonation-style messages the user's character may also speak. Unnamed side characters get a short descriptive English label (e.g. waiter, old man). Use unknown only if truly impossible to tell.`,
         '- gender: m, f, or u. Use the gender from the known characters list when available.',
-        '- tag: ONE short English delivery tag describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sarcastic, cold, flustered, excited, laughing, sighing, whispering, angry, shouting, crying, pleading. Leave it empty for neutral delivery.',
+        tagRule('tag', 'Leave it empty for neutral delivery.'),
         '- Match the intensity actually written in the text — do not exaggerate. When unsure between two steps, pick the lower one.',
         `- Every speaker has an emotional range from 1 (very restrained) to 5 (very expressive). Characters in the known list show theirs; anyone else uses ${GLOBAL_RANGE[s.emotionLevel] ?? 3}/5.`,
         EMOTION_LADDERS,
@@ -1853,6 +1881,18 @@ function buildTtsText(line, voiceId = '') {
     for (const t of always) if (!tags.includes(t)) tags.push(t);
     const shaped = shapeTag(line.tag, line);
     if (shaped && !tags.includes(shaped)) tags.push(shaped);
+    if (v4Tags()) {
+        // the accent keeps its own bracket; everything else about the delivery shares one, without repeats
+        const parts = [];
+        for (const t of tags) {
+            if (t === accent) continue;
+            for (const p of t.split(',').map(x => x.trim()).filter(Boolean)) {
+                if (!parts.some(q => q.toLowerCase() === p.toLowerCase())) parts.push(p);
+            }
+        }
+        const head = [accent ? `[${accent}]` : '', parts.length ? `[${parts.join(', ')}]` : ''].filter(Boolean).join(' ');
+        return head + (head ? ' ' : '') + line.text;
+    }
     return tags.map(t => `[${t}]`).join(' ') + (tags.length ? ' ' : '') + line.text;
 }
 
@@ -6377,6 +6417,8 @@ function settingsHtml() {
                 <textarea id="voice_cast_extra" class="vc_field" rows="2" placeholder="e.g. Lines in 「」 are phone calls."></textarea>
                 <label class="vc_check vc_sw"><input id="voice_cast_use_tags" type="checkbox" /><span>감정 태그로 연기시키기</span></label>
                 <div class="vc_hint vc_sub">[angry] 같은 태그 · v3/v4 전용</div>
+                <label class="vc_check vc_sw"><input id="voice_cast_v4_tags" type="checkbox" /><span>v4 방식으로 태그 묶기</span></label>
+                <div class="vc_hint vc_sub">v4 · v4 Turbo에서만 써요. 한 대사의 연기 지시를 [soft-spoken, anxious, whispering]처럼 한 괄호에 묶고, 깡통이 "감정 + 말하는 방식"까지 골라요. 새로 만드는 음성부터 적용. 연기가 어색해지면 꺼 보세요.</div>
                 <div class="vc_row">
                     <label for="voice_cast_thought_tag">속마음에 붙일 태그</label>
                     <input id="voice_cast_thought_tag" type="text" class="vc_field" style="width:120px" placeholder="whispering" />
@@ -6584,6 +6626,7 @@ function bindSettingsUI() {
         updateWandItem();
     });
     bindCheck('#voice_cast_use_tags', 'useTags');
+    bindCheck('#voice_cast_v4_tags', 'v4Tags');
     bindCheck('#voice_cast_highlight', 'highlight');
     bindNumber('#voice_cast_translation_wait', 'translationWaitSec');
     bindNumber('#voice_cast_max_tokens', 'maxTokens');
