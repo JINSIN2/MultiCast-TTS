@@ -1839,7 +1839,12 @@ function sfxPackState(name) {
     if (!s.sfxPackState || typeof s.sfxPackState !== 'object') s.sfxPackState = {};
     return s.sfxPackState[name] ?? (s.sfxPackState[name] = {});
 }
-const sfxPackOn = (c) => !getSettings().sfxPackState?.[sfxPackOf(c)]?.off;
+const sfxPackOn = (c) => !getSettings().sfxPackState?.[sfxPackOf(c)]?.off && !sfxOffHere(c);
+/** Switched off for the bot that is open now only (it stays in use for every other bot). */
+function sfxOffHere(c) {
+    const bot = currentBot();
+    return !!(bot && c?.offBy?.[bot.key]);
+}
 
 /** The user's own sounds as library entries (their keywords, or the name when no keywords). */
 function customSfxLibrary(only = null) {
@@ -1882,7 +1887,9 @@ function localSfxFor(line) {
     if (line.voiceId === SFXGEN_VOICE && sfxGenReady() && getSettings().sfxGenerate !== false) return '';
     // a sound set aside for the character who makes it comes first; one set aside for somebody else is never used
     const mine = (fx.by ? matchSfx(words, customSfxLibrary(c => sfxOwners(c).some(o => sfxOwnerIs(o, fx.by)))) : '')
-        || matchSfx(words, customSfxLibrary(c => !sfxOwners(c).length));
+        || matchSfx(words, customSfxLibrary(c => !sfxOwners(c).length))
+        // nobody named and nothing for everyone: a sound kept for a character of this bot (in a one-character bot it is theirs)
+        || (!fx.by ? matchSfx(words, customSfxLibrary(c => sfxOwners(c).length > 0)) : '');
     if (mine) return mine;
     if (!getSettings().sfxLocal) return '';
     return matchSfx(words, SFX_LIBRARY);
@@ -5453,7 +5460,7 @@ function renderCustomSfxList() {
                 $row.find('.vc_custom_sfx_words').val(c.words ?? '');
                 $row.find('.vc_custom_sfx_lay').toggleClass('vc_on', !!c.lay);
                 const owners = sfxOwners(c);
-                $row.find('.vc_custom_sfx_who').text(owners.length ? `🎭 ${owners.join(', ')}` : '🎭 누구나').toggleClass('vc_on', owners.length > 0);
+                $row.find('.vc_custom_sfx_who').text(sfxOffHere(c) ? '🚫 이 깡통에선 안 씀' : owners.length ? `🎭 ${owners.join(', ')}` : '🎭 누구나').toggleClass('vc_on', owners.length > 0 || sfxOffHere(c));
                 $row.find('.vc_custom_sfx_more').prepend(`<select class="vc_field vc_custom_sfx_pack" title="이 소리를 다른 묶음으로 옮겨요">${customSfxPackOptions(name)}</select>`);
                 $body.append($row);
             }
@@ -5503,19 +5510,21 @@ async function pickCustomSfxOwners(c) {
     const chosen = sfxOwners(c);
     const names = customSfxCastNames();
     for (const n of chosen) if (!names.includes(n)) names.push(n);
-    if (!names.length) { toastr.info('이 깡통의 캐스트에 캐릭터가 없어요. 🎭 목소리 · 캐스트에서 먼저 넣어 주세요.', 'MultiCast TTS'); return false; }
     const ctx = SillyTavern.getContext();
     const $box = $(`<div style="text-align:left">
         <h3 style="margin-top:0">${escapeHtml(c.name || c.words || '이 소리')}</h3>
         <div class="vc_hint vc_sub" style="margin-bottom:8px">${escapeHtml(bot.name)}에서 이 소리를 낼 캐릭터를 골라요. 아무도 안 고르면 누구에게나 써요.</div>
+        <label class="vc_check" style="display:flex;gap:8px;align-items:center;margin:6px 0 10px"><input type="checkbox" class="vc_sfx_off_here"${c.offBy?.[bot.key] ? ' checked' : ''}><span>🚫 이 깡통에서는 이 소리를 안 써요 (다른 깡통에서는 그대로 써요)</span></label>
         ${names.map(n => `<label class="vc_check" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" value="${escapeHtml(n)}"${chosen.includes(n) ? ' checked' : ''}><span>🎭 ${escapeHtml(n)}</span></label>`).join('')}
     </div>`);
     const popup = new ctx.Popup($box, ctx.POPUP_TYPE.CONFIRM, '', { okButton: '저장', cancelButton: '취소' });
     const result = await popup.show();
     if (result !== ctx.POPUP_RESULT.AFFIRMATIVE) return false;
-    const picked = $box.find('input:checked').map((_, el) => String(el.value)).get();
+    const picked = $box.find('input:checked').not('.vc_sfx_off_here').map((_, el) => String(el.value)).get();
     if (!c.whoBy || typeof c.whoBy !== 'object') c.whoBy = {};
     c.whoBy[bot.key] = picked;
+    if (!c.offBy || typeof c.offBy !== 'object') c.offBy = {};
+    if ($box.find('.vc_sfx_off_here').prop('checked')) c.offBy[bot.key] = true; else delete c.offBy[bot.key];
     delete c.who; // the old single name for every bot is replaced by this bot's own list
     save();
     setTimeout(updateInlinePrompt, 0);
@@ -5770,7 +5779,7 @@ function bindCustomSfxUI() {
             if (!c) return;
             if (await pickCustomSfxOwners(c)) {
                 const owners = sfxOwners(c);
-                $(this).text(owners.length ? `🎭 ${owners.join(', ')}` : '🎭 누구나').toggleClass('vc_on', owners.length > 0);
+                $(this).text(sfxOffHere(c) ? '🚫 이 깡통에선 안 씀' : owners.length ? `🎭 ${owners.join(', ')}` : '🎭 누구나').toggleClass('vc_on', owners.length > 0 || sfxOffHere(c));
             }
         })
         .on('click keydown', '.vc_custom_sfx_lay', function (e) {
