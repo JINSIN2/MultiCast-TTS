@@ -702,7 +702,7 @@ function sfxContextRules(form) {
         `- When a sound that was going on clearly ENDS in the narration — the action stops, they pull apart, the scene or place changes, time skips, the rain lets up — add the sound ${tag('stop')} at that point (or ${tag('stop: rain')} to end only that one). This applies to "ongoing" sounds, also ones from the previous message${loops.length ? `, and to these sounds, which repeat until stopped: ${loops.join(', ')}` : ''}. It does not count toward the limit. If such a sound simply continues to the end of the message, add nothing.`,
         '- Never add a sound for something that does not actually happen: negations ("did not slam the door"), wishes, plans, possibilities, comparisons, metaphors, memories, or sounds that are only mentioned in dialogue.',
         `- Name the thing that MAKES the sound first; add where it happens only when that changes how it sounds, after "on" / "in" / "across": ${tag('footsteps on wooden floor')}, ${tag('footsteps in the rain')}, ${tag('knock on the window')}. The place or weather never replaces the sound itself: walking in the rain is ${tag('footsteps in the rain')}, not ${tag('rain')}.`,
-        ...(sfxOwnersInUse() ? [`- For a sound that a character's own body or voice makes (breathing, panting, a moan, a gasp, a kiss, swallowing), say who makes it after a comma as "by Name", with the name exactly as in the known characters list: ${tag('panting, by Name')}. Sounds of objects and surroundings never get "by".`] : []),
+        `- For a sound that a character's own body or voice makes (breathing, panting, a moan, a gasp, a sigh, swallowing), say who makes it after a comma as "by Name", with the name exactly as in the known characters list: ${tag('panting, by Name')}. Sounds of objects and surroundings never get "by".`,
         ...musicRules(tag),
     ];
 }
@@ -1134,7 +1134,7 @@ function inlineTagInstruction() {
             ...(s.adultSfx ? ['- In adult scenes (all characters adults), also mark intimate sounds the same way: kiss, wet squelch, slurp, lick, thrusting, bed creak, panting, sheets rustle.'] : []),
             ...(customSfxLibrary().length ? [`- Prefer these sound tags when one fits: ${customSfxLibrary().flatMap(e => e.words.filter(w => !w.startsWith('~'))).slice(0, 40).join(', ')}.`] : []),
             '- Name the thing that MAKES the sound first; add where it happens only when it changes the sound: <sfx n="footsteps on wooden floor"/>, <sfx n="footsteps in the rain"/> (never just "rain" for someone walking in it).',
-            ...(sfxOwnersInUse() ? ['- For a sound a character\'s own body or voice makes (breathing, panting, a moan, a gasp, a kiss), add who makes it after a comma as "by Name", using the same name as in n="…" of their quotes: <sfx n="panting, by Name"/>. Never for sounds of objects or surroundings.'] : []),
+            '- For a sound a character\'s own body or voice makes (breathing, panting, a moan, a gasp, a sigh), add who makes it after a comma as "by Name", using the same name as in n="…" of their quotes: <sfx n="panting, by Name"/>. Never for sounds of objects or surroundings.',
             `- Only when the narration says so, add after a comma inside n: a stated count (<sfx n="knock, x3"/>), or "soft" / "loud". When a background or repeating sound${loopSfxNames().length ? ` (${loopSfxNames().join(', ')})` : ''} clearly ends, put <sfx n="stop"/> there. No sound for things that do not actually happen.`,
         ] : []),
         ...inlineActingNotes(),
@@ -1684,6 +1684,12 @@ function pickVoice(line) {
     if (isSfxStop(line)) return '';
     if (line.type === 'sfx' && autoMusicOf(line)) return autoMusicAllowed() ? MUSICGEN_VOICE : '';
     if (line.type === 'sfx' && s.sfxGenerate === false) return '';
+    // a sound a character makes ("[panting, by Name]") and no own sound for it: that character's own voice acts it out
+    if (line.type === 'sfx' && !line.voiceId && modelInfo(s.model).tags) {
+        const by = parseSfx(line.text).by;
+        const own = by ? findCastEntry(by)?.voiceId : '';
+        if (own && providerOf(own) === 'elevenlabs') return own;
+    }
     // the sound-effect model makes it — unless this line was given a voice of its own to act the sound out
     if (line.type === 'sfx' && sfxGenReady() && !(line.voiceId && providerOf(line.voiceId) === 'elevenlabs')) return SFXGEN_VOICE;
     if (line.type === 'sfx') {
@@ -1698,6 +1704,28 @@ function pickVoice(line) {
     if (gender === 'm' && s.maleVoiceId) return s.maleVoiceId;
     if (gender === 'f' && s.femaleVoiceId) return s.femaleVoiceId;
     return s.unknownVoiceId || s.maleVoiceId || s.femaleVoiceId || '';
+}
+
+// Sounds a voice makes, written out so the voice has something to say along with the [tag] (the tag sets how it sounds).
+const SFX_VOCAL_TEXT = [
+    [/\b(?:pant|breath|breathless|huff|gasping for)/, 'hah... hah... hahh...'],
+    [/\b(?:moan|groan|grunt)/, 'mmh... nngh... ahh...'],
+    [/\b(?:whimper|whine|sob)/, 'nn... hnn... hah...'],
+    [/\bgasp/, 'hah—!'],
+    [/\bsigh/, 'haah...'],
+    [/\byawn/, 'haaah... mm...'],
+    [/\b(?:sniff|smell|inhal)/, 'hff... hmm...'],
+    [/\b(?:chuckl|laugh|giggl|snicker)/, 'heh... heh heh...'],
+    [/\b(?:scoff|snort)/, 'hmph.'],
+    [/\bhum(?:s|ming)?\b(?!\s+of)/, 'mm-mm... hmm...'], // a person humming, not "the hum of the fridge"
+    [/\b(?:swallow|gulp)/, 'ngh... *gulp*'],
+];
+function sfxVocalText(fx) {
+    const name = String(fx?.name ?? '').toLowerCase();
+    const found = SFX_VOCAL_TEXT.find(([re]) => re.test(name));
+    if (!found) return '';
+    const times = Math.max(1, Math.min(4, Number(fx?.count) || 1));
+    return Array(times).fill(found[1]).join(' ');
 }
 
 /** Sound-effect lines only play when the option is on and the model understands [tags]. */
@@ -1919,12 +1947,6 @@ function sfxOwners(c) {
     return c?.who ? [c.who] : [];
 }
 
-/** Own sounds kept for one character exist (and may be used now) → the classifier is asked to say who makes a sound. */
-function sfxOwnersInUse() {
-    const adultOn = !!getSettings().adultSfx;
-    return (getSettings().customSfx ?? []).some(c => c?.id && !isMusicEntry(c) && (adultOn || !c.adult) && sfxPackOn(c) && sfxOwners(c).length);
-}
-
 /** Under the voices or in its own turn: the sound's own choice when it has one, else the 겹쳐 재생 switch. */
 function sfxOverlaid(key) {
     const id = customSfxIdFromKey(key);
@@ -1977,10 +1999,9 @@ function matchSfxIn(words, library, allow = null) {
         }
     }
     if (!best) return { file: '', entry: null, blocked: false, score: 0 };
-    // same tag → same variant every time
-    let h = 0;
-    for (const ch of words.join(' ')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    return { file: best.files[h % best.files.length], entry: best, blocked: false, score: bestScore };
+    // sounds with the very same words are takes of one sound: a different one each time a line is made
+    // (a line keeps the take it got, so replaying a message sounds the same)
+    return { file: best.files[Math.floor(Math.random() * best.files.length)], entry: best, blocked: false, score: bestScore };
 }
 
 const CUSTOM_SFX_PREFIX = 'custom:';
@@ -2086,7 +2107,8 @@ function buildTtsText(line, voiceId = '') {
         const t = plain ? String(line.text ?? '').trim() : `[${fx.name}]`;
         const tag = t.startsWith('[') ? t.match(/^(\[[^\]]*\]\s*)+/)?.[0]?.trim() ?? t : `[${t}]`;
         const rest = t.startsWith('[') ? t.slice(tag.length).trim() : '';
-        return `${tag} ${rest || '...'}`;
+        // a voice cannot make a breath or a moan from a tag alone: it needs something to say, so the sound is written out
+        return `${tag} ${rest || sfxVocalText(fx) || '...'}`;
     }
     if (!s.useTags || !modelInfo(s.model).tags) return line.text;
     const tags = [];
@@ -3549,7 +3571,7 @@ function setBedBoost(boost, ms = 300) {
 function playBed(url, line, fx = null) {
     const key = line?.audioKey || url;
     // the same loop again → it is already playing, keep it going
-    const same = activeBeds().find(a => a._vcKey === key);
+    const same = activeBeds().find(a => sameSfxTake(a._vcKey, key));
     if (same) {
         if (fx?.ongoing) same._vcOngoing = true;
         // "[bed creak, fast]" while it is already going: only the pace changes
@@ -3593,6 +3615,16 @@ function stopAllBeds(ms = 0, { keepAmbient = false } = {}) {
     }
     if (!keepAmbient) { clearTimeout(ambientTimer); ambientTimer = null; ambientMsg = null; }
 }
+/** Two sound keys that are takes of one sound (same words): a loop that is going on is not started again as another take. */
+function sameSfxTake(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    if (!isLocalSfxKey(a) || !isLocalSfxKey(b)) return false;
+    const x = a.slice(SFX_KEY_PREFIX.length);
+    const y = b.slice(SFX_KEY_PREFIX.length);
+    return [customSfxLibrary(), SFX_LIBRARY].some(lib => lib.some(e => e.files.includes(x) && e.files.includes(y)));
+}
+
 /** A "[stop]" line: every repeating sound fades out; "[stop: rain]" only the one that tag would play. */
 function stopBedsNamed(name, ms = 1200) {
     const live = activeBeds();
@@ -3600,7 +3632,7 @@ function stopBedsNamed(name, ms = 1200) {
     const local = localSfxFor({ type: 'sfx', text: name });
     const wanted = new Set(sfxWords(name));
     for (const a of live) {
-        const sameFile = local && a._vcKey === SFX_KEY_PREFIX + local;
+        const sameFile = local && sameSfxTake(a._vcKey, SFX_KEY_PREFIX + local);
         const sameName = sfxWords(a._vcName).some(w => wanted.has(w));
         if (sameFile || sameName) stopBed(a, ms);
     }
@@ -4936,7 +4968,7 @@ async function mixMessageAudio(lines, urls, messageId) {
         count++;
         if (fx && sfxIsBed(src, fx)) {
             const key = src.audioKey;
-            if (beds.some(b => b.key === key && (b.end === null || b.end > t))) continue; // same loop already going
+            if (beds.some(b => sameSfxTake(b.key, key) && (b.end === null || b.end > t))) continue; // same loop already going
             const live = beds.filter(b => b.end === null);
             if (live.length >= BED_MAX) { live[0].end = t; live[0].fade = 0.8; }
             const timed = fx.seconds > 0 && !fx.ongoing;
