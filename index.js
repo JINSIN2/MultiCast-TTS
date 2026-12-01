@@ -204,14 +204,19 @@ function v4Tags() {
 }
 
 /** The classifier's rule for a line's delivery tag. `key` is how the field is written in that output format. */
+// 🔞 on: how lines can sound in adult scenes (offered only then, and only for those scenes)
+const INTIMATE_DELIVERY = 'breathy, breathless, husky, trembling, moaning, panting, whimpering, gasping, purring';
+
 function tagRule(key, empty) {
+    const intimate = getSettings().adultSfx;
     if (!v4Tags()) {
-        return `- ${key}: ONE short English delivery tag for voice acting, describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sarcastic, cold, flustered, excited, laughing, scoffing, sighing, groaning, yawning, whispering, angry, shouting, crying, pleading. ${empty}`;
+        return `- ${key}: ONE short English delivery tag for voice acting, describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sarcastic, cold, flustered, excited, laughing, scoffing, sighing, groaning, yawning, whispering, angry, shouting, crying, pleading.${intimate ? ` In intimate scenes between adults only, also: ${INTIMATE_DELIVERY}.` : ''} ${empty}`;
     }
     return [
         `- ${key}: a short English delivery tag for voice acting, describing HOW the line is said. Usually ONE word for the feeling. Add a second part after a comma ONLY when the text clearly shows both a feeling and a manner of speaking, e.g. "anxious, whispering", "playful, softly", "bitter, slowly". Never put two feelings, or two parts that pull against each other, in one tag. ${empty}`,
         '  feelings: soft, warm, calm, peaceful, content, firm, serious, irritated, frustrated, stressed, amused, teasing, playful, hesitant, nervous, anxious, vulnerable, threatened, sad, wistful, despairing, tired, bored, distant, sarcastic, cold, bitter, flustered, confused, curious, thoughtful, proud, excited, amazed, angry, scared, pleading',
         '  manners: whispering, softly, quietly, hushed, barely audible, shouting, booming, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, groans, tsk, hums, yawns, exhales sharply, inhales deeply, gasps, clears throat, crying, sobbing, starts crying',
+        ...(intimate ? [`  intimate (only in intimate scenes between adults, where the narration shows desire, pleasure or tension): ${INTIMATE_DELIVERY}`] : []),
     ].join('\n');
 }
 
@@ -1127,7 +1132,7 @@ function inlineTagInstruction() {
         '<v n="Name" e="emotion">"the spoken line"</v>',
         '- n = the exact name of who speaks (unnamed side characters: a short English label like waiter).',
         ...inlineNameList(),
-        '- e = ONE short English word for HOW it is said (e.g. calm, warm, teasing, nervous, irritated, angry, whispering, laughing); leave it empty when neutral.',
+        `- e = ONE short English word for HOW it is said (e.g. calm, warm, teasing, nervous, irritated, angry, whispering, laughing${s.adultSfx ? `; in intimate scenes between adults also ${INTIMATE_DELIVERY}` : ''}); leave it empty when neutral.`,
         ...(s.includeThoughts ? ['- A character\'s inner thought written in *asterisks* gets t="1": <v n="Name" e="wistful" t="1">*the thought*</v>. Never tag narration or actions.'] : ['- Never tag narration, actions, or thoughts.']),
         ...(s.sfxEnabled ? [
             `- Where the narration describes a distinct audible sound (a door slam, footsteps, a gunshot, thunder …), put <sfx n="door slam"/> right at that spot — ONE short English sound tag. At most ${sfxLimit()} per reply.`,
