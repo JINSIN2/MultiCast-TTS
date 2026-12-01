@@ -57,6 +57,8 @@ const defaultSettings = Object.freeze({
     model: 'eleven_v4',
     stability: 0.5,
     similarity: 0.75,
+    normalize: true, // 목소리 크기 자동 맞춤: voices that come out louder than the others are turned down to match
+    loudStats: {},   // per voice id: [clips measured (max 30), mean loudness in dB, day last heard]
     useTags: true,
     v4Tags: true, // v4 models: every direction of a line in one bracket, two-part tags from the classifier
     thoughtTag: 'whispering',
@@ -2368,7 +2370,7 @@ async function synthesize(text, voiceId, opts = {}) {
     return p;
 }
 
-async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOverride, similarity: simOverride, generationToken = generationEpoch, generationActive = () => true } = {}) {
+async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOverride, similarity: simOverride, generationToken = generationEpoch, generationActive = () => true, measure = false } = {}) {
     const s = getSettings();
     let stability = Number(stabOverride ?? s.stability);
     const similarity = Number(simOverride ?? s.similarity);
@@ -2396,6 +2398,7 @@ async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOv
         if (provider !== 'elevenlabs') {
             const blob = await synthesizeOther(provider, text, voiceId);
             await putCachedAudio(cacheKey, blob);
+            if (measure) noteLoudness(voiceId, blob);
             return { url: rememberUrl(cacheKey, blob), key: cacheKey };
         }
         const response = await fetch('/api/speech/elevenlabs/synthesize', {
@@ -2418,6 +2421,7 @@ async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOv
         }
         const blob = await response.blob();
         await putCachedAudio(cacheKey, blob);
+        if (measure) noteLoudness(voiceId, blob);
         return { url: rememberUrl(cacheKey, blob), key: cacheKey };
     } finally {
         activeGenerationRequests--;
@@ -3282,7 +3286,109 @@ function stopPlayback(opts = null) {
 /** Per-character volume from the cast row (1 = 100%, up to 2 = 200%). */
 function castVolumeFor(line) {
     const v = line ? findCastEntry(line.speaker)?.volume : null;
-    return v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? 1 : Math.max(0, Number(v));
+    const own = v === null || v === undefined || v === '' || Number.isNaN(Number(v)) ? 1 : Math.max(0, Number(v));
+    return own * normFactor(line);
+}
+
+// --- 목소리 크기 자동 맞춤 ---------------------------------------------------
+// Each new voice clip is measured once (speech parts only). A voice's level is the average of its clips,
+// so a whisper stays quieter than a shout — only the difference BETWEEN voices is evened out.
+// Nothing is made louder than it was recorded: louder voices come down; when a voice is much quieter than
+// the rest, everything else (other voices, sounds) comes down a little (at most 3 dB) to meet it.
+const LOUD_MAX_CLIPS = 30;
+const LOUD_KEEP_DAYS = 45;
+const LOUD_MAX_VOICES = 200;
+const LOUD_MAX_CUT_DB = 10;
+const LOUD_MAX_LIFT_DB = 3;
+let normCache = null; // { shift, gains: Map<voiceId, dB> } — rebuilt after every new measurement
+
+const today = () => Math.floor(Date.now() / 86400000);
+
+/** Loudness of the speech in a clip, in dB (0 = full scale). Silence and pauses are left out. null when there is too little to judge. */
+function clipLoudness(buf) {
+    const n = buf.length;
+    if (!n) return null;
+    const chans = [];
+    for (let c = 0; c < buf.numberOfChannels; c++) chans.push(buf.getChannelData(c));
+    const frame = Math.max(1, Math.round(buf.sampleRate * 0.05));
+    const powers = [];
+    for (let i = 0; i + frame <= n; i += frame) {
+        let sum = 0;
+        for (let j = i; j < i + frame; j++) {
+            let x = 0;
+            for (const ch of chans) x += ch[j];
+            x /= chans.length;
+            sum += x * x;
+        }
+        powers.push(sum / frame);
+    }
+    const loud = powers.filter(p => p > 1e-5); // above -50 dB
+    if (loud.length < 6) return null;          // under 0.3 s of sound
+    const mean = arr => arr.reduce((a, b) => a + b, 0) / arr.length;
+    const gate = mean(loud) * 0.1;             // 10 dB under the average: breaths and tails do not count
+    const kept = loud.filter(p => p >= gate);
+    return 10 * Math.log10(mean(kept));
+}
+
+/** A new voice clip was made: measure it and add it to that voice's average. Never throws. */
+async function noteLoudness(voiceId, blob) {
+    try {
+        if (!voiceId || !blob) return;
+        const OAC = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+        if (!OAC) return;
+        const buf = await new OAC(1, 1, 44100).decodeAudioData(await blob.arrayBuffer());
+        const db = clipLoudness(buf);
+        if (db === null || !Number.isFinite(db)) return;
+        const s = getSettings();
+        if (!s.loudStats || typeof s.loudStats !== 'object' || Array.isArray(s.loudStats)) s.loudStats = {};
+        const [count = 0, avg = db] = Array.isArray(s.loudStats[voiceId]) ? s.loudStats[voiceId] : [];
+        const k = Math.min(LOUD_MAX_CLIPS, Number(count) + 1);
+        s.loudStats[voiceId] = [k, Math.round((Number(avg) + (db - Number(avg)) / k) * 100) / 100, today()];
+        // forget voices nobody has used for a long time
+        const ids = Object.keys(s.loudStats);
+        if (ids.length > LOUD_MAX_VOICES) {
+            ids.sort((a, b) => (s.loudStats[a][2] ?? 0) - (s.loudStats[b][2] ?? 0));
+            for (const id of ids.slice(0, ids.length - LOUD_MAX_VOICES)) delete s.loudStats[id];
+        }
+        normCache = null;
+        SillyTavern.getContext().saveSettingsDebounced();
+    } catch (e) {
+        console.debug(LOG, 'loudness not measured', e);
+    }
+}
+
+/** How far each known voice is turned down (dB, 0 or below), and `shift`: how far everything else is. */
+function normPlan() {
+    if (normCache) return normCache;
+    const stats = getSettings().loudStats ?? {};
+    const now = today();
+    const known = Object.entries(stats)
+        .filter(([, v]) => Array.isArray(v) && Number(v[0]) >= 1 && Number.isFinite(Number(v[1])) && now - Number(v[2] ?? now) <= LOUD_KEEP_DAYS)
+        .map(([id, v]) => ({ id, n: Number(v[0]), db: Number(v[1]) }));
+    const plan = { shift: 0, gains: new Map() };
+    if (known.length >= 2) {
+        const sorted = known.map(k => k.db).sort((a, b) => a - b);
+        const mid = sorted.length >> 1;
+        const ref = sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+        // a voice heard only once or twice is trusted less
+        const want = known.map(k => ({ id: k.id, d: Math.max(-LOUD_MAX_CUT_DB, (ref - k.db) * Math.min(1, k.n / 3)) }));
+        plan.shift = Math.min(LOUD_MAX_LIFT_DB, Math.max(0, ...want.map(w => w.d)));
+        for (const w of want) plan.gains.set(w.id, Math.min(0, w.d - plan.shift));
+    }
+    return (normCache = plan);
+}
+
+/** Volume factor (1 or less) from 목소리 크기 자동 맞춤 for this line. */
+function normFactor(line) {
+    if (!getSettings().normalize) return 1;
+    const plan = normPlan();
+    if (!plan.gains.size) return 1;
+    let db = -plan.shift; // sounds, and voices not measured yet
+    if (line && line.type !== 'sfx') {
+        const id = line.voiceId || pickVoice(line);
+        if (plan.gains.has(id)) db = plan.gains.get(id);
+    }
+    return Math.pow(10, db / 20);
 }
 
 let audioCtx = null;
@@ -3389,7 +3495,7 @@ function synthesizeAll(lines, isActive, onProgress = null) {
                 const fresh = !!src?._fresh;
                 if (src) delete src._fresh;
                 if (!isActive()) break;
-                const { url, key } = await synthesize(text, voiceId, { fresh, ...voiceSettingsFor(src), localSfx: localSfxFor(src), generationToken: token, generationActive: isActive });
+                const { url, key } = await synthesize(text, voiceId, { fresh, ...voiceSettingsFor(src), localSfx: localSfxFor(src), generationToken: token, generationActive: isActive, measure: src?.type === 'speech' });
                 if (src && src.audioKey !== key) {
                     src.audioKey = key;
                     pinnedChanged = true;
@@ -4041,7 +4147,7 @@ async function playScriptLine(messageId, index, { singleOnly = false } = {}) {
         const $btn = $(`#chat .mes[mesid="${messageId}"] .${LINE_BTN}[data-line="${index}"]`);
         $btn.addClass('vc_line_loading fa-spinner fa-spin').removeClass('fa-circle-play');
         try {
-            const made = await synthesize(buildTtsText(line, voiceId), voiceId, { ...voiceSettingsFor(line), localSfx });
+            const made = await synthesize(buildTtsText(line, voiceId), voiceId, { ...voiceSettingsFor(line), localSfx, measure: line.type === 'speech' });
             line.audioKey = made.key;
             noteClipInfo(made.key, line);
             url = made.url;
@@ -6329,6 +6435,8 @@ function settingsHtml() {
                 <div class="vc_section_title">소리</div>
                 <label>볼륨: <span id="voice_cast_volume_val"></span></label>
                 <input id="voice_cast_volume" type="range" min="0" max="1" step="0.05" />
+                <label class="vc_check vc_sw"><input id="voice_cast_normalize" type="checkbox" /><span>목소리 크기 자동 맞춤</span></label>
+                <div class="vc_hint vc_sub">유독 크게 나오는 목소리를 다른 목소리에 맞춰 줄여요. 새로 만드는 음성을 들으면서 목소리마다 평균 크기를 재고, 두 목소리 이상 쌓이면 맞추기 시작해요. 속삭임·고함 같은 연기 차이는 그대로예요. <a href="#" id="voice_cast_normalize_reset">측정값 지우기</a></div>
                 <label>재생 속도: <span id="voice_cast_rate_val"></span></label>
                 <input id="voice_cast_rate" type="range" min="0.7" max="1.5" step="0.05" />
                 <div class="vc_row vc_pause_row">
@@ -6626,6 +6734,14 @@ function bindSettingsUI() {
         updateWandItem();
     });
     bindCheck('#voice_cast_use_tags', 'useTags');
+    bindCheck('#voice_cast_normalize', 'normalize');
+    $('#voice_cast_normalize_reset').on('click', function (e) {
+        e.preventDefault();
+        s.loudStats = {};
+        normCache = null;
+        save();
+        toastr.info('목소리 크기 측정값을 지웠어요. 새로 만드는 음성부터 다시 재요.', 'MultiCast TTS');
+    });
     bindCheck('#voice_cast_v4_tags', 'v4Tags');
     bindCheck('#voice_cast_highlight', 'highlight');
     bindNumber('#voice_cast_translation_wait', 'translationWaitSec');
@@ -7510,6 +7626,7 @@ window.MultiCastTTS = Object.freeze({
      * Volumes (multipliers, 1 = 100%) → { master, character, sfx, sfxOverlay, sfxLoop }.
      * Pass { speaker } for that character's volume. A sound effect that takes its own turn plays at master × sfx;
      * one layered under the voices (겹쳐 재생) at master × sfxOverlay; a 🔁 loop at master × sfxLoop.
+     * character and sfx already include 목소리 크기 자동 맞춤 (a factor of 1 or less) when it is on.
      */
     getVolumes: ({ speaker = '' } = {}) => {
         const m = Number(getSettings().volume);
