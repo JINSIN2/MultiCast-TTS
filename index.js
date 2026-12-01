@@ -83,6 +83,16 @@ const defaultSettings = Object.freeze({
     sfxGenerate: true,       // no sound file fits → let ElevenLabs make the sound from the [tag] (off: such sounds are skipped)
     adultSfx: false,         // 🔞 also tag intimate sounds in adult scenes (kissing, wet sounds, skin slapping …)
     sfxOverlay: false,       // play sound effects under the voices instead of as their own turn
+    bgm: true,               // 🎵 장면 배경음악: own looping sounds named "... music" are laid under a scene by its mood
+    bgmAuto: false,          // no piece in the list fits the scene → have one made (needs the server plugin; costs credits)
+    bgmSeconds: 10,          // …of this length
+    bgmAutoMax: 5,           // …at most this many a day (0 = no limit)
+    bgmAutoLog: [0, 0],      // [day, pieces made that day]
+    bgmVolume: 0.25,         // how loud that music plays (the other loops play at 0.3)
+    directLines: [],         // 🎙️ 대사 스튜디오: [{ who, text }] — who is "c:<character>" or "v:<voice id>"
+    sfxGenSeconds: 3,        // length asked for a one-off sound from the sound-effect model (0 = let the model decide, which costs more)
+    sfxEngine: true,         // with the MultiCast Sound server plugin: missing sounds come from the sound-effect model, not a voice
+    soundPluginSeen: false,  // the plugin answered once → look for it again at every start (no request is made before that)
     customSfxOpen: false,    // 내 효과음 list unfolded in the settings window
     customSfx: [],           // [{ id, name, words }] — user's own sound files (audio kept in IndexedDB, not in settings)          // bundled CC0 sound files first (free, any model); ElevenLabs tag only when nothing fits
     cast: [],        // shared cast (applies to every bot)
@@ -569,11 +579,94 @@ function sfxLimit() {
     return getSettings().adultSfx ? 8 : 3;
 }
 
+/** Background music lives with the own sounds but has its own list (🎵 배경음악): one piece plays at a time, by the scene's mood. */
+function isMusicEntry(c) {
+    return !!c?.id && c.music === true;
+}
+
+const musicWords = t => String(t ?? '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean).join(' ');
+
+/** "[music: tense chase strings, ongoing]" → "tense chase strings": music asked for by description, not by a name from the list. */
+function autoMusicOf(line) {
+    if (line?.type !== 'sfx') return '';
+    const m = /^\s*(?:music|bgm)\s*:\s*(.+)$/i.exec(parseSfx(line.text).name);
+    return m ? musicWords(m[1]).split(' ').slice(0, 8).join(' ') : '';
+}
+
+/** The piece in the list made for this description (or carrying it as its mood name). */
+function findMusicFor(desc) {
+    const want = musicWords(desc);
+    if (!want) return null;
+    const adultOn = !!getSettings().adultSfx;
+    return (getSettings().customSfx ?? []).find(c => isMusicEntry(c) && (adultOn || !c.adult)
+        && [musicWords(c.prompt), musicWords(c.words), musicWords(c.words).replace(/ music$/, '')].includes(want)) ?? null;
+}
+
+/** New music may be made for a scene: the option is on, the plugin can do it, and today's allowance is not used up. */
+function autoMusicAllowed() {
+    const s = getSettings();
+    if (s.bgm === false || !s.bgmAuto || !musicGenReady()) return false;
+    const max = Number(s.bgmAutoMax) || 0;
+    const [day, count] = Array.isArray(s.bgmAutoLog) ? s.bgmAutoLog : [0, 0];
+    return !(max > 0 && day === today() && count >= max);
+}
+
+const autoMusicInflight = new Map(); // description -> Promise (two lines asking for the same piece pay once)
+
+/** The piece for a description: from the list, or made now, turned into a loop and added to the list. */
+function ensureAutoMusic(desc, opts = {}) {
+    const hit = () => {
+        const e = findMusicFor(desc);
+        return e ? SFX_KEY_PREFIX + CUSTOM_SFX_PREFIX + e.id : '';
+    };
+    const ready = async (key) => ({ url: await getCachedAudio(key), key });
+    if (hit()) return ready(hit());
+    if (autoMusicInflight.has(desc)) return autoMusicInflight.get(desc);
+    const p = (async () => {
+        const s = getSettings();
+        const made = await synthesizeInner(musicGenText({ text: desc, secs: s.bgmSeconds }), MUSICGEN_VOICE, opts);
+        await saveMusicEntry(await (await fetch(made.url)).blob(), desc, { prompt: desc });
+        const [day, count] = Array.isArray(s.bgmAutoLog) ? s.bgmAutoLog : [0, 0];
+        s.bgmAutoLog = day === today() ? [day, count + 1] : [today(), 1];
+        save();
+        return ready(hit());
+    })();
+    autoMusicInflight.set(desc, p);
+    p.finally(() => autoMusicInflight.delete(desc)).catch(() => {});
+    return p;
+}
+
+function musicBedNames() {
+    const adultOn = !!getSettings().adultSfx;
+    return (getSettings().customSfx ?? [])
+        .filter(c => isMusicEntry(c) && (adultOn || !c.adult))
+        .map(c => String(c.words || c.name || '').split(',')[0].trim().replace(/^~/, ''))
+        .filter(Boolean);
+}
+
+function isMusicKey(key) {
+    const id = customSfxIdFromKey(key);
+    return !!id && (getSettings().customSfx ?? []).some(c => String(c.id) === String(id) && isMusicEntry(c));
+}
+
+/** A sound line that would play one of the music beds. */
+function isMusicTag(text) {
+    if (autoMusicOf({ type: 'sfx', text: String(text ?? '') })) return true;
+    const local = localSfxFor({ type: 'sfx', text: String(text ?? '') });
+    return !!local && isMusicKey(SFX_KEY_PREFIX + local);
+}
+
+function bedLevel(key) {
+    if (!isMusicKey(key)) return 0.3;
+    const v = Number(getSettings().bgmVolume);
+    return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.25;
+}
+
 /** Names of the user's 🔁 sounds (they repeat until told to stop) — the classifier is told which ones those are. */
 function loopSfxNames() {
     const adultOn = !!getSettings().adultSfx;
     return (getSettings().customSfx ?? [])
-        .filter(c => c?.id && c.loop && (adultOn || !c.adult))
+        .filter(c => c?.id && c.loop && !isMusicEntry(c) && (adultOn || !c.adult))
         .map(c => String(c.words || c.name || '').split(',')[0].trim().replace(/^~/, ''))
         .filter(Boolean);
 }
@@ -582,6 +675,22 @@ function loopSfxNames() {
  * How a sound tag carries what the narration says about the sound (count, loudness, how long, when it ends).
  * `form` shows the tag the way this prompt writes it: "[knock, x3]" (JSON), "knock, x3" (fast lines), or inside n="…".
  */
+/** What the classifier is told about background music: the pieces there are, and whether it may ask for a new one. */
+function musicRules(tag) {
+    if (getSettings().bgm === false) return [];
+    const names = musicBedNames();
+    const fresh = autoMusicAllowed();
+    if (!names.length && !fresh) return [];
+    const first = names[0] ?? 'calm morning music';
+    const have = names.length
+        ? `these tags are music beds, not sounds from the story: ${names.join(', ')}. Put exactly ONE of them as the very first sound of the script, written like ${tag(`${first}, ongoing`)} — the one that best fits the mood of THIS message. Keep the same one while the mood stays the same and switch only when the mood clearly changes.`
+        : 'there are no music beds yet.';
+    const make = fresh
+        ? ` If ${names.length ? 'none of them fits the mood' : 'the scene has a clear mood'}, ask for a new piece instead, as the very first sound: ${tag('music: MOOD, ongoing')} where MOOD is 2 to 4 plain English words for mood and instruments (e.g. ${tag('music: tense chase strings, ongoing')}, ${tag('music: sad slow piano, ongoing')}). No names of artists, songs or works. Ask for a new piece only when the mood is clearly different from every listed one — a made piece costs money and joins the list.`
+        : (names.length ? ' If none of them fits the mood, add no music.' : '');
+    return [`- Background music: ${have}${make} Music does not count toward the sound limit and is never ended with ${tag('stop')}; it changes by itself.`];
+}
+
 function sfxContextRules(form) {
     const loops = loopSfxNames();
     const tag = t => form.replace('%', t);
@@ -590,6 +699,7 @@ function sfxContextRules(form) {
         `- Sound extras — ONLY when the narration says so, added after a comma: a count stated for THAT sound ("knocked three times" → ${tag('knock, x3')}, at most x4); "soft" for a distant, faint or muffled sound and "loud" for a violent one (${tag('thunder, soft')}); seconds for a sound that clearly keeps going for a while ("typed for a while" → ${tag('typing, 4s')}, 2 to 8); "ongoing" for a steady background sound that continues through the scene and past this message (rain, a crackling fire, a running engine → ${tag('rain, ongoing')}); "fast" or "slow" for the pace of a repeating sound when the narration says it speeds up or slows down (${tag('bed creak, fast')}). No extras by default; never stretch a single impact into a long sound.`,
         `- When a sound that was going on clearly ENDS in the narration — the action stops, they pull apart, the scene or place changes, time skips, the rain lets up — add the sound ${tag('stop')} at that point (or ${tag('stop: rain')} to end only that one). This applies to "ongoing" sounds, also ones from the previous message${loops.length ? `, and to these sounds, which repeat until stopped: ${loops.join(', ')}` : ''}. It does not count toward the limit. If such a sound simply continues to the end of the message, add nothing.`,
         '- Never add a sound for something that does not actually happen: negations ("did not slam the door"), wishes, plans, possibilities, comparisons, metaphors, memories, or sounds that are only mentioned in dialogue.',
+        ...musicRules(tag),
     ];
 }
 
@@ -972,7 +1082,7 @@ function parseFastOutput(raw, segs) {
     const pushSfx = (after) => {
         let left = sfxLimit();
         for (const tag of sfxAfter.get(after) ?? []) {
-            if (!parseSfx(tag).stop && left-- <= 0) continue;
+            if (!parseSfx(tag).stop && !isMusicTag(`[${tag}]`) && left-- <= 0) continue;
             script.push({ speaker: 'SFX', gender: 'u', type: 'sfx', tag: '', text: `[${tag}]` });
         }
     };
@@ -1130,7 +1240,7 @@ function alignVoiceTags(message, text) {
     const speech = tagged.filter(t => !t.thought && !t.sfx);
     const s = getSettings();
     let sfxLeft = s.sfxEnabled ? sfxLimit() : 0;
-    const keepSfx = (t) => (parseSfx(t?.text).stop || sfxLeft-- > 0); // a stop never falls to the limit
+    const keepSfx = (t) => (parseSfx(t?.text).stop || isMusicTag(t?.text) || sfxLeft-- > 0); // a stop or the music never falls to the limit
     const flat = t => normForMatch(t).replace(/\s+/g, '');
     const shownIsOriginal = flat(cleanMessageText(String(message.mes).replace(VOICE_TAG_RE, '$2'))) === flat(text);
     let shownRaw = message.mes;
@@ -1566,7 +1676,10 @@ function findCastEntry(speaker) {
 function pickVoice(line) {
     const s = getSettings();
     if (isSfxStop(line)) return '';
+    if (line.type === 'sfx' && autoMusicOf(line)) return autoMusicAllowed() ? MUSICGEN_VOICE : '';
     if (line.type === 'sfx' && s.sfxGenerate === false) return '';
+    // the sound-effect model makes it — unless this line was given a voice of its own to act the sound out
+    if (line.type === 'sfx' && sfxGenReady() && !(line.voiceId && providerOf(line.voiceId) === 'elevenlabs')) return SFXGEN_VOICE;
     if (line.type === 'sfx') {
         // a sound made from its [tag] is an ElevenLabs thing: never send one to another service
         return [line.voiceId, s.sfxVoiceId, s.unknownVoiceId, s.maleVoiceId, s.femaleVoiceId].find(v => v && providerOf(v) === 'elevenlabs') || '';
@@ -1587,7 +1700,8 @@ function sfxPlayable(line = null) {
     if (!s.sfxEnabled) return false;
     if (line && isSfxStop(line)) return true;
     if (line && localSfxFor(line)) return true;
-    return s.sfxGenerate !== false && !!modelInfo(s.model).tags;
+    if (line && autoMusicOf(line)) return autoMusicAllowed();
+    return s.sfxGenerate !== false && (sfxGenReady() || !!modelInfo(s.model).tags);
 }
 
 // ---------------------------------------------------------------------------
@@ -1732,13 +1846,25 @@ function localSfxFor(line) {
     if (line?.type !== 'sfx') return '';
     const fx = parseSfx(line.text);
     if (fx.stop) return '';
+    const described = autoMusicOf(line);
+    if (described) {
+        const piece = findMusicFor(described);
+        return piece ? CUSTOM_SFX_PREFIX + piece.id : '';
+    }
     const words = sfxWords(fx.name);
     if (!words.length) return '';
+    // "elevator ding and doors opening" is two sounds: a file would play only one of them,
+    // so when the sound-effect model is there it makes the whole thing instead
+    if (sfxGenReady() && getSettings().sfxGenerate !== false && SFX_JOINERS.test(` ${words.join(' ')} `)) return '';
+    // "일렙으로 생성" picked for this line: skip the files (only while the sound-effect model can be reached)
+    if (line.voiceId === SFXGEN_VOICE && sfxGenReady() && getSettings().sfxGenerate !== false) return '';
     const mine = matchSfx(words, customSfxLibrary());
     if (mine) return mine;
     if (!getSettings().sfxLocal) return '';
     return matchSfx(words, SFX_LIBRARY);
 }
+
+const SFX_JOINERS = / (and|then|followed by|while) /;
 
 function matchSfx(words, library) {
     let best = null;
@@ -1865,6 +1991,8 @@ function buildTtsText(line, voiceId = '') {
         return how.length ? `Say this ${how.join(', ')}: ${line.text}` : line.text;
     }
     if (line.type !== 'sfx' && provider === 'minimax') return line.text; // no acting directions through this route
+    if (line.type === 'sfx' && provider === 'sfxgen') return sfxGenText(line);
+    if (line.type === 'sfx' && provider === 'musicgen') return musicGenText({ text: autoMusicOf(line), secs: s.bgmSeconds });
     if (line.type === 'sfx') {
         // a line with only [tags] counts as empty for ElevenLabs → add a quiet "..." so the tag has something to attach to
         const fx = parseSfx(line.text);
@@ -2359,6 +2487,9 @@ async function synthesize(text, voiceId, opts = {}) {
         const key = SFX_KEY_PREFIX + opts.localSfx;
         return { url: await getCachedAudio(key), key };
     }
+    if (opts.keepAsMusic && voiceId === MUSICGEN_VOICE) {
+        return ensureAutoMusic(opts.keepAsMusic, { generationToken: opts.generationToken ?? generationEpoch, generationActive: opts.generationActive });
+    }
     const s = getSettings();
     const fresh = !!opts.fresh;
     const baseKeyPreview = `${s.model}|${voiceId}|${opts.stability ?? s.stability}|${opts.similarity ?? s.similarity}|${text}`;
@@ -2381,7 +2512,9 @@ async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOv
     }
 
     const provider = providerOf(voiceId);
-    const baseKey = provider === 'gemini' ? audioCacheKey(text, voiceId, String(s.geminiModel).trim(), 0, 0)
+    const baseKey = provider === 'sfxgen' ? audioCacheKey(text, voiceId, 'sound', 0, 0)
+        : provider === 'musicgen' ? audioCacheKey(text, voiceId, 'music', 0, 0)
+        : provider === 'gemini' ? audioCacheKey(text, voiceId, String(s.geminiModel).trim(), 0, 0)
         : provider === 'minimax' ? audioCacheKey(text, voiceId, String(s.minimaxModel).trim(), 0, 0)
         : audioCacheKey(text, voiceId, s.model, stability, similarity);
     const cacheKey = fresh ? `${baseKey}_t${Date.now().toString(36)}` : baseKey;
@@ -2397,7 +2530,9 @@ async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOv
     updateGenerationUI();
     try {
         if (provider !== 'elevenlabs') {
-            const blob = await synthesizeOther(provider, text, voiceId);
+            const blob = provider === 'sfxgen' ? await synthesizeSfxGen(text)
+                : provider === 'musicgen' ? await synthesizeMusicGen(text)
+                : await synthesizeOther(provider, text, voiceId);
             await putCachedAudio(cacheKey, blob);
             if (measure) noteLoudness(voiceId, blob);
             return { url: rememberUrl(cacheKey, blob), key: cacheKey };
@@ -2434,11 +2569,143 @@ async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOv
 //     so one cast can mix services and a saved voice id says by itself where it has to be made.
 const GEMINI_PREFIX = 'gemini:';
 const MINIMAX_PREFIX = 'minimax:';
+
+// --- MultiCast Sound (optional server plugin) --------------------------------
+// SillyTavern's server has no route to ElevenLabs' sound-effect model; the plugin adds one and reads the key
+// on the server. Without the plugin nothing here runs and no request is made.
+const SOUND_PLUGIN = '/api/plugins/multicast-sound';
+const SFXGEN_VOICE = 'sfxgen:model'; // stands in for a voice id on sound lines made by the sound-effect model
+const SFXGEN_LOOP_SECONDS = 12;
+const MUSICGEN_VOICE = 'musicgen:model'; // stands in for a voice id on music made by the music model
+const soundPlugin = { state: 'unknown', version: '', key: false, features: [] }; // unknown | ready | none
+let musicGenLast = null; // { text, cost } of the music made last
+let sfxGenLast = null; // { text, cost } of the sound made last — the credits ElevenLabs reported for it
+
+function sfxGenReady() {
+    return soundPlugin.state === 'ready' && soundPlugin.key && getSettings().sfxEngine !== false;
+}
+
+/** Ask the server whether the plugin is there. Only runs when the user asks, or when it was found before. */
+async function probeSoundPlugin() {
+    try {
+        const { getRequestHeaders } = SillyTavern.getContext();
+        const response = await fetch(`${SOUND_PLUGIN}/probe`, { method: 'POST', headers: getRequestHeaders(), body: '{}' });
+        const json = response.ok ? await response.json() : null;
+        if (json?.ok && Array.isArray(json.features) && json.features.includes('sfx')) {
+            Object.assign(soundPlugin, { state: 'ready', version: String(json.version ?? ''), key: !!json.key, features: json.features.map(String) });
+        } else {
+            Object.assign(soundPlugin, { state: 'none', version: '', key: false });
+        }
+    } catch {
+        Object.assign(soundPlugin, { state: 'none', version: '', key: false });
+    }
+    const s = getSettings();
+    const seen = soundPlugin.state === 'ready';
+    if (!!s.soundPluginSeen !== seen) {
+        s.soundPluginSeen = seen;
+        save();
+    }
+    syncSoundPluginUI();
+    return soundPlugin.state;
+}
+
+function syncSoundPluginUI() {
+    const $status = $('#voice_cast_sfxgen_status');
+    if (!$status.length) return;
+    const text = soundPlugin.state === 'ready'
+        ? (soundPlugin.key ? `✅ 연결됨 · MultiCast Sound v${soundPlugin.version}` : '⚠️ 플러그인은 있는데 실리태번에 저장된 ElevenLabs 키가 없어요. 🔑 시작하기에서 키를 넣어 주세요.')
+        : soundPlugin.state === 'none'
+            ? '플러그인을 찾지 못했어요. plugins 폴더에 넣고, config.yaml에서 enableServerPlugins를 true로 바꾼 뒤 실리태번 서버를 다시 켜 주세요.'
+            : 'MultiCast Sound 플러그인을 깔았다면 눌러서 확인해요. 안 깔았으면 그대로 두면 돼요.';
+    $status.text(text);
+    $('#voice_cast_sfxgen_block').toggle(soundPlugin.state === 'ready');
+    syncBgmMaker();
+}
+
+/** What is sent for a sound line: its name, plus how it should be made ("~loop", "~4s"). */
+function sfxGenText(line) {
+    const fx = parseSfx(line?.text);
+    const bed = sfxIsBed(line, fx);
+    // a set length is billed by the second and is far cheaper than letting the model choose one
+    const oneOff = Math.min(10, Math.max(0, Math.round(Number(getSettings().sfxGenSeconds) || 0)));
+    const seconds = fx.seconds > 0 ? Math.min(22, Math.max(3, Math.round(fx.seconds))) : (bed ? SFXGEN_LOOP_SECONDS : oneOff);
+    return `${fx.name}${bed ? ' ~loop' : ''}${seconds ? ` ~${seconds}s` : ''}`;
+}
+
+const MUSIC_LENGTHS = [10, 15, 30, 60, 120];
+const MUSIC_DEFAULT_SECONDS = 10;
+
+function musicGenReady() {
+    return soundPlugin.state === 'ready' && soundPlugin.key && soundPlugin.features.includes('music');
+}
+
+/** What is sent for a piece of music: the description, then its length and whether it may have a singer. */
+function musicGenText(row) {
+    const prompt = String(row?.text ?? '').replace(/[ \t]+/g, ' ').trim().slice(0, DIRECT_MAX_CHARS);
+    const seconds = MUSIC_LENGTHS.includes(Number(row?.secs)) ? Number(row.secs) : MUSIC_DEFAULT_SECONDS;
+    return `${prompt} ~${seconds}s${row?.vocal ? ' ~vocal' : ''}`;
+}
+
+async function synthesizeMusicGen(text) {
+    const vocal = / ~vocal$/.test(text);
+    const seconds = Number(/ ~(\d+)s(?: ~vocal)?$/.exec(text)?.[1] ?? 30);
+    const prompt = text.replace(/ ~\d+s(?: ~vocal)?$/, '').trim();
+    const { getRequestHeaders } = SillyTavern.getContext();
+    const response = await fetch(`${SOUND_PLUGIN}/music`, { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify({ prompt, seconds, instrumental: !vocal }) });
+    if (!response.ok) {
+        let info = {};
+        try { info = await response.json(); } catch { /* not JSON */ }
+        const detail = String(info?.error ?? '').slice(0, 200);
+        const hint = response.status === 404 ? ' MultiCast Sound 플러그인을 1.1.0 이상으로 업데이트해 주세요 (음악은 1.1.0부터 돼요).'
+            : response.status === 401 ? ' ElevenLabs 키를 확인해 주세요.'
+            : response.status === 402 ? ' 크레딧이 모자라거나 요금제에서 안 되는 기능이에요.'
+            : response.status === 429 ? ' 다른 음악을 만드는 중이에요. 끝난 뒤에 다시 눌러 주세요.'
+            : info?.suggestion ? ` 이렇게 바꿔 보세요: ${String(info.suggestion).slice(0, 300)}`
+            : '';
+        throw new Error(`음악 만들기 실패 (HTTP ${response.status}).${detail ? ` ${detail}` : ''}${hint}`);
+    }
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('음악 모델이 빈 소리를 돌려줬어요.');
+    const cost = Number(response.headers.get('X-Character-Cost'));
+    musicGenLast = { text, cost: Number.isFinite(cost) && cost > 0 ? cost : null };
+    return blob;
+}
+
+async function synthesizeSfxGen(text) {
+    const loop = / ~loop\b/.test(text);
+    const seconds = Number(/ ~(\d+)s\b/.exec(text)?.[1] ?? 0);
+    const name = text.replace(/ ~loop\b| ~\d+s\b/g, '').trim();
+    const body = { text: name };
+    if (loop) body.loop = true;
+    if (seconds > 0) body.duration_seconds = seconds;
+    const { getRequestHeaders } = SillyTavern.getContext();
+    const send = () => fetch(`${SOUND_PLUGIN}/sfx`, { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify(body) });
+    let response = await send();
+    if (response.status === 429) { // the plugin makes a few at a time
+        await sleep(1500);
+        response = await send();
+    }
+    if (!response.ok) {
+        let detail = '';
+        try { detail = String((await response.json())?.error ?? '').slice(0, 200); } catch { /* not JSON */ }
+        if (response.status === 404) Object.assign(soundPlugin, { state: 'none', version: '', key: false });
+        const hint = response.status === 404 ? ' MultiCast Sound 플러그인이 꺼졌어요. 🔔 효과음 탭에서 다시 확인해 주세요.'
+            : response.status === 401 ? ' ElevenLabs 키를 확인해 주세요.'
+            : response.status === 402 ? ' 크레딧이 모자라거나 요금제에서 안 되는 기능이에요.'
+            : '';
+        throw new Error(`효과음 만들기 실패 (HTTP ${response.status}).${detail ? ` ${detail}` : ''}${hint}`);
+    }
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('효과음 모델이 빈 소리를 돌려줬어요.');
+    const cost = Number(response.headers.get('X-Character-Cost'));
+    sfxGenLast = { text, cost: Number.isFinite(cost) && cost > 0 ? cost : null };
+    return blob;
+}
 function providerOf(voiceId) {
     const id = String(voiceId ?? '');
-    return id.startsWith(GEMINI_PREFIX) ? 'gemini' : id.startsWith(MINIMAX_PREFIX) ? 'minimax' : 'elevenlabs';
+    return id === SFXGEN_VOICE ? 'sfxgen' : id === MUSICGEN_VOICE ? 'musicgen' : id.startsWith(GEMINI_PREFIX) ? 'gemini' : id.startsWith(MINIMAX_PREFIX) ? 'minimax' : 'elevenlabs';
 }
-const PROVIDER_LABEL = { elevenlabs: 'ElevenLabs', gemini: 'Gemini', minimax: 'MiniMax' };
+const PROVIDER_LABEL = { elevenlabs: 'ElevenLabs', gemini: 'Gemini', minimax: 'MiniMax', sfxgen: '효과음 모델', musicgen: '음악 모델' };
 let lastElevenError = null; // why the ElevenLabs list failed the last time (the other services may still have loaded)
 
 /** Gemini / MiniMax through SillyTavern's server (it adds the saved key). Returns the audio blob. */
@@ -3204,13 +3471,17 @@ function playBed(url, line, fx = null) {
     }
     const master = Number(getSettings().volume);
     const audio = new Audio(url);
+    const music = isMusicKey(key);
     audio._vcKey = key;
-    audio._vcBase = Math.min(1, Math.max(0, (Number.isNaN(master) ? 1 : master) * castVolumeFor(line) * 0.3 * (fx?.gain ?? 1)));
+    audio._vcMusic = music;
+    audio._vcBase = Math.min(1, Math.max(0, (Number.isNaN(master) ? 1 : master) * castVolumeFor(line) * bedLevel(key) * (fx?.gain ?? 1)));
     audio._vcName = fx?.name ?? '';
     setSfxPace(audio, fx?.rate);
-    audio._vcOngoing = !!fx?.ongoing;
+    // music always carries into the next message; a new piece takes over from the one before
+    audio._vcOngoing = !!fx?.ongoing || music;
+    if (music) for (const other of activeBeds()) if (other._vcMusic) stopBed(other, 1800);
     // "4s": this one ends by itself
-    if (fx?.seconds > 0 && !fx.ongoing) audio._vcTimer = setTimeout(() => { if (bedAudios.has(audio) && !audio._vcStopping) stopBed(audio, 700); }, fx.seconds * 1000);
+    if (fx?.seconds > 0 && !fx.ongoing && !music) audio._vcTimer = setTimeout(() => { if (bedAudios.has(audio) && !audio._vcStopping) stopBed(audio, 700); }, fx.seconds * 1000);
     audio.volume = 0;
     const done = () => { clearInterval(audio._vcFade); bedAudios.delete(audio); };
     audio.onerror = done;
@@ -3238,7 +3509,7 @@ function stopAllBeds(ms = 0, { keepAmbient = false } = {}) {
 /** A "[stop]" line: every repeating sound fades out; "[stop: rain]" only the one that tag would play. */
 function stopBedsNamed(name, ms = 1200) {
     const live = activeBeds();
-    if (!name) { for (const a of live) stopBed(a, ms); return; }
+    if (!name) { for (const a of live) if (!a._vcMusic) stopBed(a, ms); return; } // a plain [stop] leaves the music
     const local = localSfxFor({ type: 'sfx', text: name });
     const wanted = new Set(sfxWords(name));
     for (const a of live) {
@@ -3496,7 +3767,7 @@ function synthesizeAll(lines, isActive, onProgress = null) {
                 const fresh = !!src?._fresh;
                 if (src) delete src._fresh;
                 if (!isActive()) break;
-                const { url, key } = await synthesize(text, voiceId, { fresh, ...voiceSettingsFor(src), localSfx: localSfxFor(src), generationToken: token, generationActive: isActive, measure: src?.type === 'speech' });
+                const { url, key } = await synthesize(text, voiceId, { fresh, ...voiceSettingsFor(src), localSfx: localSfxFor(src), generationToken: token, generationActive: isActive, measure: src?.type === 'speech', keepAsMusic: autoMusicOf(src) });
                 if (src && src.audioKey !== key) {
                     src.audioKey = key;
                     pinnedChanged = true;
@@ -4148,7 +4419,7 @@ async function playScriptLine(messageId, index, { singleOnly = false } = {}) {
         const $btn = $(`#chat .mes[mesid="${messageId}"] .${LINE_BTN}[data-line="${index}"]`);
         $btn.addClass('vc_line_loading fa-spinner fa-spin').removeClass('fa-circle-play');
         try {
-            const made = await synthesize(buildTtsText(line, voiceId), voiceId, { ...voiceSettingsFor(line), localSfx, measure: line.type === 'speech' });
+            const made = await synthesize(buildTtsText(line, voiceId), voiceId, { ...voiceSettingsFor(line), localSfx, measure: line.type === 'speech', keepAsMusic: autoMusicOf(line) });
             line.audioKey = made.key;
             noteClipInfo(made.key, line);
             url = made.url;
@@ -4582,7 +4853,7 @@ async function mixMessageAudio(lines, urls, messageId) {
             const live = beds.filter(b => b.end === null);
             if (live.length >= BED_MAX) { live[0].end = t; live[0].fade = 0.8; }
             const timed = fx.seconds > 0 && !fx.ongoing;
-            beds.push({ buf, start: t, end: timed ? t + fx.seconds : null, fade: 0.7, base: castVolumeFor(src) * 0.3 * fx.gain, key, name: fx.name, rate: fx.rate });
+            beds.push({ buf, start: t, end: timed ? t + fx.seconds : null, fade: 0.7, base: castVolumeFor(src) * bedLevel(key) * fx.gain, key, name: fx.name, rate: fx.rate });
             continue;
         }
         if (fx && s.sfxOverlay) {
@@ -5036,7 +5307,7 @@ const CUSTOM_SFX_MAX_MB = 5;
 function syncCustomSfxFold() {
     const s = getSettings();
     const open = !!s.customSfxOpen;
-    const n = (s.customSfx ?? []).length;
+    const n = (s.customSfx ?? []).filter(c => !isMusicEntry(c)).length;
     $('#voice_cast_settings .vc_custom_sfx').toggleClass('vc_closed', !open);
     $('#voice_cast_settings .vc_custom_sfx_toggle').attr('aria-expanded', String(open));
     $('#voice_cast_settings .vc_custom_sfx_count').text(n ? `${n}개` : '없음');
@@ -5048,9 +5319,13 @@ function openCustomSfxList() {
 }
 
 function renderCustomSfxList() {
-    const list = getSettings().customSfx ?? [];
+    const all = getSettings().customSfx ?? [];
+    // music saved before the 🎵 list existed was a looping own sound with a 🎵 name
+    for (const c of all) if (c && !c.music && c.loop && String(c.name ?? '').startsWith('🎵')) c.music = true;
+    const list = all.filter(c => !isMusicEntry(c));
     const $list = $('#voice_cast_custom_sfx_list').empty();
     syncCustomSfxFold();
+    renderBgmList(all.filter(isMusicEntry));
     if (!list.length) {
         $list.append('<div class="vc_hint vc_sub">아직 없어요.</div>');
         return;
@@ -5069,6 +5344,105 @@ function renderCustomSfxList() {
         $row.find('.vc_custom_sfx_words').val(c.words ?? '');
         $list.append($row);
     }
+}
+
+let bgmPreview = null;
+function stopBgmPreview() {
+    try { bgmPreview?.pause(); } catch { /* ignore */ }
+    bgmPreview = null;
+    $('#voice_cast_bgm_list .vc_custom_sfx_play').removeClass('fa-stop').addClass('fa-play');
+}
+
+/** 🎵 배경음악: the pieces a scene can have under it. The second box is the mood word the classifier picks it by. */
+function renderBgmList(list) {
+    const $list = $('#voice_cast_bgm_list');
+    if (!$list.length) return;
+    stopBgmPreview();
+    $list.empty();
+    if (!list.length) {
+        $list.append('<div class="vc_hint vc_sub">아직 없어요. 아래에서 만들거나 파일을 추가해 주세요.</div>');
+        return;
+    }
+    for (const c of list) {
+        const $row = $(`
+            <div class="vc_custom_sfx_row vc_bgm_row" data-id="${escapeHtml(c.id)}">
+                <div class="vc_icon_btn vc_custom_sfx_play fa-solid fa-play" title="들어보기 / 멈춤"></div>
+                <input class="vc_field vc_custom_sfx_name" type="text" placeholder="메모 (어떤 음악인지)" />
+                <input class="vc_field vc_custom_sfx_words" type="text" placeholder="분위기 이름 (영어) 예: calm music" title="깡통이 이 이름을 보고 장면에 맞는 음악을 골라요. 영어로 짧게." />
+                <div class="vc_icon_btn vc_custom_sfx_del fa-solid fa-trash-can" title="지우기"></div>
+            </div>`);
+        $row.find('.vc_custom_sfx_name').val(c.name ?? '');
+        $row.find('.vc_custom_sfx_words').val(c.words ?? '');
+        $list.append($row);
+    }
+}
+
+function syncBgmMaker() {
+    const ready = musicGenReady();
+    const s = getSettings();
+    const [day, count] = Array.isArray(s.bgmAutoLog) ? s.bgmAutoLog : [0, 0];
+    const used = day === today() ? count : 0;
+    $('#voice_cast_bgm_auto').prop('disabled', !ready);
+    $('#voice_cast_bgm_auto_row').toggle(ready && !!s.bgmAuto);
+    $('#voice_cast_bgm_auto_hint').text(!ready
+        ? '서버 플러그인(1.1.0 이상)이 연결돼 있어야 켤 수 있어요.'
+        : s.bgmAuto
+            ? `목록에 맞는 곡이 없으면 깡통이 분위기를 적고, 그 음악을 만들어서 목록에 넣어요. 다음부터는 그 곡을 다시 써요. 만들 때마다 크레딧이 들어요. (오늘 ${used}곡 만듦)`
+            : '꺼 두면 목록에 있는 음악 중에서만 골라요. 켜면 장면에 맞는 음악을 새로 만들어요 (크레딧 사용).');
+    $('#voice_cast_bgm_maker').toggleClass('vc_disabled_block', !ready);
+    $('#voice_cast_bgm_maker_hint').text(ready
+        ? '분위기를 영어로 적고 만들기를 누르면, 끊김 없이 반복되게 다듬어서 목록에 넣어요. 길수록 크레딧이 더 들어요 (10초에 약 150).'
+        : soundPlugin.state === 'ready' && soundPlugin.key
+            ? `지금 켜져 있는 플러그인(v${soundPlugin.version})은 음악을 아직 못 만들어요. 플러그인을 1.1.0 이상으로 업데이트하고 실리태번 서버를 껐다 켠 뒤, 🔔 효과음 탭에서 연결 확인을 다시 눌러 주세요.`
+            : '음악을 새로 만들려면 MultiCast Sound 서버 플러그인(1.1.0 이상)이 필요해요. 🔔 효과음 탭에서 연결 확인을 눌러 주세요. 파일 추가는 플러그인 없이도 돼요.');
+}
+
+const BGM_FILE_MAX_MB = 20;
+
+function bindBgmUI() {
+    const s = getSettings();
+    const status = t => $('#voice_cast_bgm_status').text(t ?? '');
+    syncBgmMaker();
+    $('#voice_cast_bgm_add').on('click', () => $('#voice_cast_bgm_file').trigger('click'));
+    $('#voice_cast_bgm_file').on('change', async function () {
+        const files = [...(this.files ?? [])];
+        this.value = '';
+        let added = 0;
+        for (const file of files) {
+            if (file.size > BGM_FILE_MAX_MB * 1024 * 1024) { status(`⚠️ ${file.name}: ${BGM_FILE_MAX_MB}MB보다 커서 건너뛰었어요.`); continue; }
+            try {
+                // a file of the user's own is kept as it is
+                await saveMusicEntry(file, file.name.replace(/\.[^.]+$/, ''), { loopify: false });
+                added++;
+            } catch (e) {
+                console.warn(LOG, e);
+                status(`⚠️ ${file.name}: ${e?.message ?? '저장하지 못했어요.'}`);
+            }
+        }
+        if (added) status(`음악 ${added}개를 추가했어요. 오른쪽 칸의 분위기 이름을 확인해 주세요.`);
+    });
+    let making = false;
+    $('#voice_cast_bgm_make').on('click', async () => {
+        if (making) return;
+        const text = String($('#voice_cast_bgm_prompt').val() ?? '').trim();
+        if (!text) { status('분위기를 영어로 적어 주세요.'); return; }
+        if (!musicGenReady()) { syncBgmMaker(); status('MultiCast Sound 플러그인이 연결돼 있지 않아요.'); return; }
+        making = true;
+        status('🎵 만드는 중… (조금 걸려요)');
+        try {
+            const row = { who: 'music', text, secs: Number($('#voice_cast_bgm_secs').val()) || MUSIC_DEFAULT_SECONDS };
+            const made = await directMake(row);
+            if (!made?.url) return;
+            const name = await saveMusicEntry(await (await fetch(made.url)).blob(), text);
+            status(`🎵 "${name}"(으)로 목록에 넣었어요 · ${made.how}. ▶로 들어보고, 마음에 안 들면 지우고 다시 만들어요.`);
+            $('#voice_cast_bgm_prompt').val('');
+        } catch (e) {
+            status(e instanceof GenerationStopped ? '생성이 멈춰 있어요. 위의 "음성 생성 중지"를 풀어 주세요.' : `⚠️ ${e?.message ?? e}`);
+        } finally {
+            making = false;
+        }
+    });
+    $('#voice_cast_settings').on('vc:open', () => { syncBgmMaker(); });
 }
 
 function bindCustomSfxUI() {
@@ -5127,7 +5501,7 @@ function bindCustomSfxUI() {
         this.value = '';
         if (file) await importSfxPack(file);
     });
-    $('#voice_cast_custom_sfx_list')
+    $('#voice_cast_custom_sfx_list, #voice_cast_bgm_list')
         .on('input change', '.vc_custom_sfx_name, .vc_custom_sfx_words', function () {
             const id = $(this).closest('.vc_custom_sfx_row').data('id');
             const c = s.customSfx.find(x => String(x.id) === String(id));
@@ -5164,6 +5538,16 @@ function bindCustomSfxUI() {
             const audio = new Audio(url);
             const master = Number(getSettings().volume);
             audio.volume = Math.min(1, Number.isNaN(master) ? 1 : Math.max(0, master));
+            if ($(this).closest('.vc_bgm_row').length) {
+                // music is long: the button plays it on repeat (to hear the loop) and stops it again
+                const mine = bgmPreview && bgmPreview._vcId === String(id);
+                stopBgmPreview();
+                if (mine) return;
+                audio.loop = true;
+                audio._vcId = String(id);
+                bgmPreview = audio;
+                $(this).removeClass('fa-play').addClass('fa-stop');
+            }
             audio.play().catch(() => {});
         })
         .on('click', '.vc_custom_sfx_del', async function () {
@@ -5215,7 +5599,7 @@ async function exportSfxPack() {
         try {
             const blob = await st.getItem(c.id);
             if (!blob) continue;
-            sounds.push({ name: c.name ?? '', words: c.words ?? '', adult: !!c.adult, loop: !!c.loop, data: await blobToDataUrl(blob) });
+            sounds.push({ name: c.name ?? '', words: c.words ?? '', adult: !!c.adult, loop: !!c.loop, ...(c.music ? { music: true } : {}), data: await blobToDataUrl(blob) });
         } catch (e) {
             console.warn(LOG, 'pack export: skipped', c.name, e);
         }
@@ -5272,7 +5656,7 @@ async function importSfxPack(file) {
             skipped++;
             continue;
         }
-        s.customSfx.push({ id, name, words, ...(snd?.adult ? { adult: true } : {}), ...(snd?.loop ? { loop: true } : {}) });
+        s.customSfx.push({ id, name, words, ...(snd?.adult ? { adult: true } : {}), ...(snd?.loop ? { loop: true } : {}), ...(snd?.music ? { music: true } : {}) });
         added++;
     }
     save();
@@ -5675,6 +6059,8 @@ async function showLastScript() {
 // ---------------------------------------------------------------------------
 
 function voiceName(id) {
+    if (id === SFXGEN_VOICE) return '효과음 모델';
+    if (id === MUSICGEN_VOICE) return '음악 모델';
     return voiceList.find(v => v.id === id)?.name ?? (id ? `${id.slice(0, 8)}…` : '없음');
 }
 
@@ -5757,10 +6143,15 @@ function lineSignature(line) {
 /** Rebuilds the voice dropdown so the "auto" option shows which voice would be used right now. */
 function refreshRowVoiceSelect($row, selected) {
     const line = readEditorRow($row, { ignoreVoice: true });
-    const auto = voiceName(pickVoice(line));
-    const html = `<option value="">(자동: ${escapeHtml(auto)})</option>` + voiceOptionsHtml(selected).replace('<option value="">(없음)</option>', '');
+    const sound = line.type === 'sfx' && !isSfxStop(line);
+    // a sound row: "자동" says where the sound will come from, and the list offers making it anew
+    const auto = sound && localSfxFor(line) ? '내장·내 소리 파일' : voiceName(pickVoice(line));
+    const gen = selected === SFXGEN_VOICE;
+    const genOption = sound && (gen || soundPlugin.state === 'ready')
+        ? `<option value="${SFXGEN_VOICE}">✨ 일렙으로 생성 (파일 건너뛰기)</option>` : '';
+    const html = `<option value="">(자동: ${escapeHtml(auto)})</option>` + genOption + voiceOptionsHtml(gen ? '' : selected).replace('<option value="">(없음)</option>', '');
     const $sel = $row.find('.vc_e_voice').html(html);
-    $sel.val(selected ?? '');
+    $sel.val(gen && !genOption ? '' : (selected ?? ''));
 }
 
 function readEditorRow($row, { ignoreVoice = false } = {}) {
@@ -5890,7 +6281,7 @@ function buildEditor(messageId, script) {
         updateRowBadge($(this).closest('.vc_edit_row'));
     });
     // keep the "auto" voice label in sync when speaker/gender change
-    $editor.on('change', '.vc_e_speaker, .vc_e_gender', function () {
+    $editor.on('change', '.vc_e_speaker, .vc_e_gender, .vc_e_type, .vc_e_text', function () {
         const $row = $(this).closest('.vc_edit_row');
         refreshRowVoiceSelect($row, String($row.find('.vc_e_voice').val() ?? ''));
     });
@@ -6221,13 +6612,13 @@ function addWandItem() {
     if ($('#voice_cast_wand').length) return;
     const $menu = $('#extensionsMenu');
     if (!$menu.length) return;
-    // one entry only — the quick toggles live in a small popup so the wand menu stays short
+    // one entry only — it opens the settings window; the quick toggles sit in a strip at its top
     const $item = $(`
         <div id="voice_cast_wand" class="list-group-item flex-container flexGap5" title="MultiCast TTS 빠른 메뉴 (음성 언어 · 기다림 없이 바로 듣기 · 효과음 · 저장된 음성)">
             <div class="extensionsMenuExtensionButton fa-solid fa-headphones"></div>
             <span>MultiCast TTS</span>
         </div>`);
-    $item.on('click', openQuickMenu);
+    $item.attr('title', 'MultiCast TTS 설정 열기').on('click', () => openSettingsWindow());
     $menu.append($item);
     updateSoloUI();
     updateInlinePrompt();
@@ -6240,6 +6631,589 @@ function setInlineTags(on) {
     setTimeout(syncSettingsDecor, 0);
     updateInlinePrompt();
     toastr.info(on ? '🚀 기다림 없이 바로 듣기 켬 (새로 받는 답변부터)' : '🚀 기다림 없이 바로 듣기 끔', 'MultiCast TTS', { timeOut: 1800 });
+}
+
+// --- 🎙️ 대사 스튜디오 ------------------------------------------------------------
+// Lines typed by the user, each with a voice (or a character from the cast), read exactly as written.
+// Nothing here goes through the classifier or touches a chat message.
+// Tags ElevenLabs lists for its tag-reading models (v3 / v4), grouped the way its own tag list groups them.
+// The model takes free wording too — these are the ones it names, with a short Korean gloss for the picker.
+const DIRECT_TAGS = [
+    ['감정', [
+        ['excited', '신나서'], ['happy', '기쁘게'], ['playful', '장난스럽게'], ['amazed', '감탄하며'], ['proud', '뿌듯하게'], ['curious', '궁금해서'],
+        ['thoughtful', '생각에 잠겨'], ['peaceful', '평온하게'], ['sad', '슬프게'], ['angry', '화나서'], ['annoyed', '짜증 나서'], ['frustrated', '답답해서'],
+        ['bitter', '씁쓸하게'], ['sarcastic', '비꼬듯'], ['anxious', '불안하게'], ['scared', '겁먹어서'], ['surprised', '놀라서'], ['confused', '당황해서'],
+        ['tired', '지쳐서'], ['bored', '지루하게'],
+    ]],
+    ['말하는 방식', [
+        ['whispers', '속삭이며'], ['shouts', '소리치며'], ['softly', '부드럽게'], ['quietly', '조용히'], ['hushed', '숨죽여'],
+        ['barely audible', '들릴 듯 말 듯'], ['booming', '쩌렁쩌렁하게'], ['deadpan', '무표정하게'], ['dramatically', '극적으로'],
+    ]],
+    ['속도 · 쉼', [
+        ['slowly', '천천히'], ['rushed', '급하게'], ['drawn out', '늘어지게'], ['snappy', '딱딱 끊어서'], ['short pause', '짧게 쉼'], ['long pause', '길게 쉼'],
+    ]],
+    ['반응 소리', [
+        ['laughs', '웃음'], ['chuckles', '낮게 웃음'], ['giggles', '킥킥'], ['sighs', '한숨'], ['gasps', '헉'], ['clears throat', '헛기침'],
+        ['exhales sharply', '숨을 훅 내쉼'], ['inhales deeply', '깊게 들이쉼'], ['crying', '울면서'], ['starts crying', '울기 시작'],
+    ]],
+    ['억양', [
+        ['British accent', '영국'], ['American accent', '미국'], ['Australian accent', '호주'], ['Irish accent', '아일랜드'],
+        ['French accent', '프랑스'], ['German accent', '독일'], ['Russian accent', '러시아'], ['strong French accent', '프랑스 · 강하게'],
+    ]],
+];
+let directFocus = 0; // row whose text box was used last (tags from the list go there)
+
+const DIRECT_MAX_ROWS = 20;
+const DIRECT_MAX_CHARS = 1500;
+let directAudio = null;
+let directRun = 0;
+
+function directRows() {
+    const s = getSettings();
+    if (!Array.isArray(s.directLines)) s.directLines = [];
+    if (!s.directLines.length) s.directLines.push({ who: '', text: '' });
+    return s.directLines;
+}
+
+/** Characters from the cast first (their voice, accent and volume apply), then every voice. */
+function directWhoOptions(selected) {
+    const userName = SillyTavern.getContext().name1;
+    const names = [];
+    for (const e of allCastEntries()) {
+        const n = entryNames(e, userName)[0] ? String(e.names ?? '').split(',')[0].trim() : '';
+        if (n && !names.includes(n)) names.push(n);
+    }
+    const out = [`<option value="">(기본 목소리)</option>`, `<option value="sfx"${selected === 'sfx' ? ' selected' : ''}>🔔 효과음</option>`, `<option value="music"${selected === 'music' ? ' selected' : ''}>🎵 음악</option>`];
+    if (names.length) {
+        out.push('<optgroup label="캐릭터 (캐스트 설정 적용)">');
+        for (const n of names) out.push(`<option value="c:${escapeHtml(n)}"${selected === `c:${n}` ? ' selected' : ''}>🎭 ${escapeHtml(n)}</option>`);
+        out.push('</optgroup>');
+    }
+    out.push('<optgroup label="목소리">');
+    for (const v of voiceList) {
+        const g = (v.gender ? ` · ${v.gender}` : '') + (v.category ? ` · ${v.category}` : '');
+        out.push(`<option value="v:${escapeHtml(v.id)}"${selected === `v:${v.id}` ? ' selected' : ''}>${escapeHtml(v.name)}${g}</option>`);
+    }
+    out.push('</optgroup>');
+    const known = !selected || selected === 'sfx' || selected === 'music' || names.some(n => selected === `c:${n}`) || voiceList.some(v => selected === `v:${v.id}`);
+    if (!known) out.push(`<option value="${escapeHtml(selected)}" selected>(저장된 선택: ${escapeHtml(selected.slice(2, 14))}…)</option>`);
+    return out.join('');
+}
+
+/** A typed row as a script line. The text is sent as written; a character adds only its own standing tags. */
+function directLine(row) {
+    const who = String(row?.who ?? '');
+    const line = { type: 'speech', speaker: '', gender: 'u', tag: '', text: String(row?.text ?? '').trim().slice(0, DIRECT_MAX_CHARS) };
+    if (who === 'sfx') {
+        // a sound: "zipper" or "[zipper]" both work
+        const name = line.text.replace(/[[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+        const sound = { ...line, type: 'sfx', speaker: 'SFX', text: name ? `[${name}]` : '' };
+        if (row.fresh) sound.voiceId = SFXGEN_VOICE;
+        return sound;
+    }
+    if (who.startsWith('c:')) line.speaker = who.slice(2);
+    else if (who.startsWith('v:')) line.voiceId = who.slice(2);
+    return line;
+}
+
+/** A sound row that names two sounds ("ding and door creak") becomes one row per sound. */
+function directParts(row) {
+    if (String(row?.who ?? '') !== 'sfx' || row.fresh) return [row]; // "일렙으로 생성": the whole description is one sound
+    const parts = String(row.text ?? '').replace(/[[\]]/g, ' ').split(/\s+(?:and then|and|then|followed by)\s+/i).map(t => t.trim()).filter(Boolean);
+    return parts.length > 1 ? parts.map(text => ({ who: 'sfx', text })) : [row];
+}
+
+async function directMake(row) {
+    if (String(row?.who ?? '') === 'music') {
+        if (!String(row.text ?? '').trim()) return null;
+        const text = musicGenText(row);
+        musicGenLast = null;
+        const made = await synthesize(text, MUSICGEN_VOICE, {});
+        const fresh = musicGenLast?.text === text;
+        const how = fresh ? `새로 만듦${musicGenLast.cost ? ` (${musicGenLast.cost} 크레딧)` : ''}` : '저장해 둔 것 (크레딧 X)';
+        return { ...made, line: { type: 'sfx', speaker: 'SFX', gender: 'u', tag: '', text: '[music]' }, how, music: true };
+    }
+    const line = directLine(row);
+    if (!line.text) return null;
+    const sfx = line.type === 'sfx';
+    if (sfx && isSfxStop(line)) return null;
+    const localSfx = sfx ? localSfxFor(line) : ''; // "일렙으로 생성" on the row makes this skip the files
+    const voiceId = pickVoice(line) || (localSfx ? 'local-sfx' : '');
+    if (!voiceId) {
+        throw new Error(sfx
+            ? '이 소리는 파일이 없고, 만들 방법도 꺼져 있어요. 🔔 효과음 탭에서 "없는 소리는 ElevenLabs로 만들기"를 확인해 주세요.'
+            : '목소리가 없어요. 줄마다 목소리를 고르거나 🎭 목소리 · 캐스트에서 기본 목소리를 정해 주세요.');
+    }
+    const ttsText = buildTtsText(line, voiceId);
+    if (voiceId === SFXGEN_VOICE) sfxGenLast = null;
+    const made = await synthesize(ttsText, voiceId, { ...voiceSettingsFor(line), localSfx });
+    let how = !sfx ? '' : localSfx ? '내장·내 소리 파일' : voiceId === SFXGEN_VOICE ? '효과음 모델' : '목소리가 흉내';
+    if (voiceId === SFXGEN_VOICE && !localSfx) {
+        how += sfxGenLast?.text === ttsText
+            ? (sfxGenLast.cost ? ` · 새로 만듦 (${sfxGenLast.cost} 크레딧)` : ' · 새로 만듦')
+            : ' · 저장해 둔 소리 (크레딧 X)';
+    }
+    // a voice row with nothing but [tags]: the voice acts the sound out — say so, it is easy to take for a sound row
+    const tagOnly = !sfx && !line.text.replace(/\[[^\]]*\]/g, '').replace(/[\s.…~!?,]+/g, '');
+    return { ...made, line, how, tagOnly };
+}
+
+function directStatus(text) {
+    $('#voice_cast_direct_status').text(text ?? '');
+}
+
+function directStop() {
+    directRun++;
+    try { directAudio?.pause(); } catch { /* ignore */ }
+    directAudio = null;
+    $('#voice_cast_direct_list .vc_direct_row').removeClass('vc_playing vc_loading');
+}
+
+function directError(e) {
+    if (e instanceof GenerationStopped) {
+        directStatus('음성 생성이 멈춰 있어요. 위의 "음성 생성 중지"를 풀어 주세요.');
+        return;
+    }
+    console.warn(LOG, 'direct read failed', e);
+    directStatus(`⚠️ ${e?.message ?? e}`);
+}
+
+/** Read the given rows in order (all rows when none are given). */
+async function directPlay(indices = null) {
+    const rows = directRows();
+    const list = (indices ?? rows.map((_, i) => i)).filter(i => String(rows[i]?.text ?? '').trim());
+    if (!list.length) { directStatus('읽을 글이 없어요.'); return; }
+    stopPlayback();
+    directStop();
+    const run = directRun;
+    const notes = [];
+    directStatus('');
+    try {
+        for (const i of list) {
+          const $row = $(`#voice_cast_direct_list .vc_direct_row[data-i="${i}"]`);
+          for (const part of directParts(rows[i])) {
+            $row.addClass('vc_loading');
+            if (String(part.who ?? '') === 'music') directStatus([...notes, '🎵 음악 만드는 중… (조금 걸려요)'].join('  →  '));
+            const made = await directMake(part);
+            $row.removeClass('vc_loading');
+            if (run !== directRun) return;
+            if (!made?.url) continue;
+            $row.addClass('vc_playing');
+            if (made.how) { notes.push(made.music ? `🎵 음악: ${made.how}` : `🔔 ${parseSfx(made.line.text).name}: ${made.how}`); directStatus(notes.join('  →  ')); }
+            else if (made.tagOnly) directStatus('🗣️ 목소리가 연기한 소리예요. 효과음으로 만들려면 그 줄의 목소리 칸에서 🔔 효과음을 골라요.');
+            await new Promise((resolve) => {
+                const audio = new Audio(made.url);
+                const master = Number(getSettings().volume);
+                const fx = made.line.type === 'sfx' ? parseSfx(made.line.text) : null;
+                const vol = (Number.isNaN(master) ? 1 : Math.max(0, master)) * castVolumeFor(made.line) * (fx?.gain ?? 1);
+                audio.volume = Math.min(1, vol);
+                const own = Number(findCastEntry(made.line.speaker)?.rate);
+                audio.playbackRate = Math.min(2, Math.max(0.5, (Number(getSettings().rate) || 1) * (own > 0 ? own : 1)));
+                audio.preservesPitch = true;
+                if (vol > 1) boostAudio(audio, vol);
+                directAudio = audio;
+                audio.onended = resolve;
+                audio.onerror = resolve;
+                audio.onpause = () => { if (run !== directRun) resolve(); };
+                audio.play().catch(resolve);
+            });
+            $row.removeClass('vc_playing');
+            if (run !== directRun) return;
+            await sleep(250);
+          }
+        }
+    } catch (e) {
+        if (run === directRun) directError(e);
+    } finally {
+        if (run === directRun) $('#voice_cast_direct_list .vc_direct_row').removeClass('vc_playing vc_loading');
+    }
+}
+
+function encodeWav(channels, sampleRate) {
+    const n = channels[0].length;
+    const ch = channels.length;
+    let peak = 0;
+    for (const data of channels) for (let i = 0; i < n; i++) { const a = Math.abs(data[i]); if (a > peak) peak = a; }
+    const k = peak > 0.98 ? 0.98 / peak : 1;
+    const buf = new ArrayBuffer(44 + n * ch * 2);
+    const v = new DataView(buf);
+    const str = (o, x) => { for (let i = 0; i < x.length; i++) v.setUint8(o + i, x.charCodeAt(i)); };
+    str(0, 'RIFF'); v.setUint32(4, 36 + n * ch * 2, true); str(8, 'WAVE');
+    str(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, ch, true);
+    v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * ch * 2, true); v.setUint16(32, ch * 2, true); v.setUint16(34, 16, true);
+    str(36, 'data'); v.setUint32(40, n * ch * 2, true);
+    let o = 44;
+    for (let i = 0; i < n; i++) {
+        for (let c = 0; c < ch; c++) {
+            const x = Math.max(-1, Math.min(1, channels[c][i] * k));
+            v.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+            o += 2;
+        }
+    }
+    return new Blob([buf], { type: 'audio/wav' });
+}
+
+/**
+ * A piece of music that repeats without a click: its ending is blended into its beginning (equal power),
+ * so the loop comes round on a point the piece passes through anyway. Returns the audio as it was when
+ * it cannot be worked on.
+ */
+async function makeSeamlessLoop(blob) {
+    try {
+        const OAC = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+        if (!OAC) return blob;
+        const buf = await new OAC(2, 1, 44100).decodeAudioData(await blob.arrayBuffer());
+        const n = buf.length;
+        const f = Math.floor(Math.min(2, buf.duration * 0.15) * buf.sampleRate);
+        if (!(f > 0) || n < f * 4) return blob;
+        // long pieces are kept in one channel so the file stays small
+        const stereo = buf.numberOfChannels > 1 && buf.duration <= 32;
+        const src = [];
+        if (stereo) { src.push(buf.getChannelData(0), buf.getChannelData(1)); }
+        else {
+            const mono = new Float32Array(n);
+            for (let c = 0; c < buf.numberOfChannels; c++) { const d = buf.getChannelData(c); for (let i = 0; i < n; i++) mono[i] += d[i] / buf.numberOfChannels; }
+            src.push(mono);
+        }
+        const len = n - f;
+        const out = src.map((x) => {
+            const y = new Float32Array(len);
+            const body = len - f;
+            for (let i = 0; i < body; i++) y[i] = x[i + f];
+            for (let i = 0; i < f; i++) {
+                const t = (i / f) * Math.PI / 2;
+                y[body + i] = x[body + i + f] * Math.cos(t) + x[i] * Math.sin(t);
+            }
+            return y;
+        });
+        return encodeWav(out, buf.sampleRate);
+    } catch (e) {
+        console.warn(LOG, 'loop not made, keeping the audio as it is', e);
+        return blob;
+    }
+}
+
+/** Put a piece of music into the 🎵 배경음악 list under a short mood name taken from its description. */
+async function saveMusicEntry(blob, description, { loopify = true, prompt = '' } = {}) {
+    const st = getCustomSfxStore();
+    if (!st) throw new Error('이 브라우저에서는 파일을 저장할 수 없어요.');
+    const s = getSettings();
+    if (!Array.isArray(s.customSfx)) s.customSfx = [];
+    const skip = ['music', 'bgm', 'the', 'a', 'an', 'and', 'with', 'of', 'for', 'in', 'on', 'to'];
+    // made for a scene: the whole description is the mood name, so the classifier can ask for it again by that name
+    const words = String(description ?? '').toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(w => w && !skip.includes(w)).slice(0, prompt ? 4 : 2);
+    const base = `${words.join(' ') || 'scene'} music`;
+    const taken = new Set(s.customSfx.map(c => String(c.words ?? '').split(',')[0].trim().toLowerCase()));
+    let name = base;
+    for (let k = 2; taken.has(name); k++) name = `${base} ${k}`;
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+    await st.setItem(id, loopify ? await makeSeamlessLoop(blob) : blob);
+    s.customSfx.push({ id, name: String(description ?? '').trim().slice(0, 60) || name, words: name, loop: true, music: true, ...(prompt ? { prompt: musicWords(prompt) } : {}) });
+    save();
+    renderCustomSfxList();
+    setTimeout(updateInlinePrompt, 0);
+    return name;
+}
+
+/** Save the sound of a sound row as an own sound: kept for good, and used whenever that sound comes up. */
+async function directKeepSfx(i) {
+    const row = directRows()[i];
+    if (!row || String(row.who ?? '') !== 'sfx' || !String(row.text ?? '').trim()) { directStatus('먼저 효과음 줄에 소리 이름을 적어 주세요.'); return; }
+    const st = getCustomSfxStore();
+    if (!st) { directStatus('⚠️ 이 브라우저에서는 파일을 저장할 수 없어요.'); return; }
+    const s = getSettings();
+    if (!Array.isArray(s.customSfx)) s.customSfx = [];
+    directStatus('🔔 저장할 소리를 준비하는 중…');
+    try {
+        const saved = [];
+        for (const part of directParts(row)) {
+            const made = await directMake(part);
+            if (!made?.url) continue;
+            const name = parseSfx(made.line.text).name;
+            if (isLocalSfxKey(made.key)) { saved.push(`${name}(이미 파일이 있어요)`); continue; }
+            const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+            await st.setItem(id, await (await fetch(made.url)).blob());
+            s.customSfx.push({ id, name, words: name });
+            saved.push(name);
+        }
+        if (!saved.length) return;
+        save();
+        renderCustomSfxList();
+        setTimeout(updateInlinePrompt, 0);
+        directStatus(`🔔 내 효과음에 저장했어요: ${saved.join(', ')}. 🔔 효과음 → 내 효과음에서 단어를 고치거나 지울 수 있어요.`);
+    } catch (e) {
+        directError(e);
+    }
+}
+
+/** Save the music of a row into the 🎵 배경음악 list, so scenes can use it as background music. */
+async function directKeepMusic(i) {
+    const row = directRows()[i];
+    if (!row || String(row.who ?? '') !== 'music' || !String(row.text ?? '').trim()) { directStatus('먼저 음악 줄에 분위기를 적어 주세요.'); return; }
+    directStatus('🎵 저장할 음악을 준비하는 중…');
+    try {
+        const made = await directMake(row);
+        if (!made?.url) return;
+        const name = await saveMusicEntry(await (await fetch(made.url)).blob(), row.text);
+        directStatus(`🎵 "${name}"(으)로 저장했어요. 채팅에서 분위기가 맞으면 배경음악으로 깔려요. 🎵 배경음악 탭에서 이름을 고치거나 지울 수 있어요.`);
+    } catch (e) {
+        directError(e);
+    }
+}
+
+function directDownload(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+/** One row → its audio file as it came; several rows → one WAV, in order, with each row's volume. */
+async function directSave(indices = null) {
+    const rows = directRows();
+    const list = (indices ?? rows.map((_, i) => i)).filter(i => String(rows[i]?.text ?? '').trim());
+    if (!list.length) { directStatus('저장할 글이 없어요.'); return; }
+    directStatus('만드는 중…');
+    try {
+        const made = [];
+        for (const i of list) {
+            for (const part of directParts(rows[i])) {
+                const m = await directMake(part);
+                if (m?.url) made.push(m);
+            }
+        }
+        if (!made.length) { directStatus('저장할 음성이 없어요.'); return; }
+        const base = safeFileName(made[0].line.text.replace(/\[[^\]]*\]/g, ' ').replace(/[.!?,~…]+/g, ' ')).slice(0, 24);
+        if (made.length === 1) {
+            const blob = await (await fetch(made[0].url)).blob();
+            directDownload(blob, `${base}.${/wav/i.test(blob.type) ? 'wav' : 'mp3'}`);
+        } else {
+            const OAC = globalThis.OfflineAudioContext || globalThis.webkitOfflineAudioContext;
+            if (!OAC) throw new Error('이 브라우저에서는 한 파일로 합칠 수 없어요. 줄마다 따로 받아 주세요.');
+            const SR = 44100;
+            const GAP = 0.35;
+            const decoder = new OAC(1, 1, SR);
+            const bufs = [];
+            for (const m of made) bufs.push(await decoder.decodeAudioData(await (await fetch(m.url)).arrayBuffer()));
+            const total = bufs.reduce((t, b) => t + b.duration + GAP, 0);
+            const ctx = new OAC(1, Math.ceil(total * SR), SR);
+            let at = 0;
+            bufs.forEach((buf, k) => {
+                const node = ctx.createBufferSource();
+                node.buffer = buf;
+                const g = ctx.createGain();
+                g.gain.value = castVolumeFor(made[k].line);
+                node.connect(g).connect(ctx.destination);
+                node.start(at);
+                at += buf.duration + GAP;
+            });
+            const mixed = await ctx.startRendering();
+            directDownload(encodeWavMono(mixed.getChannelData(0), SR), `${base}.wav`);
+        }
+        directStatus('저장했어요.');
+    } catch (e) {
+        directError(e);
+    }
+}
+
+/** A sound row looks different from a spoken one, and asks for a sound name. */
+function directRowKind($row, row) {
+    const sfx = String(row?.who ?? '') === 'sfx';
+    const music = String(row?.who ?? '') === 'music';
+    $row.toggleClass('vc_direct_sfx', sfx).toggleClass('vc_direct_music', music);
+    $row.find('.vc_direct_secs').toggle(music).val(String(MUSIC_LENGTHS.includes(Number(row?.secs)) ? Number(row.secs) : MUSIC_DEFAULT_SECONDS));
+    $row.find('.vc_direct_vocal').toggle(music).toggleClass('vc_on', music && !!row?.vocal).attr('aria-pressed', String(music && !!row?.vocal));
+    $row.find('.vc_direct_keep').toggle(music || sfx)
+        .attr('title', music ? '이 음악을 🎵 배경음악 목록에 저장해요. 그러면 채팅에서 장면 배경음악으로 깔려요.' : '이 소리를 내 효과음에 저장해요. 그러면 저장된 음성을 지워도 남고, 같은 소리가 나올 때마다 이걸 써요 (크레딧 X).')
+        .find('span').text(music ? '배경음악으로 저장' : '내 효과음에 저장');
+    $row.find('.vc_direct_fresh').toggle(sfx).toggleClass('vc_on', sfx && !!row?.fresh).attr('aria-pressed', String(sfx && !!row?.fresh));
+    $row.find('.vc_direct_text').attr('placeholder', music ? '분위기를 영어로: rainy night jazz, slow piano' : sfx ? '소리 이름을 영어로: zipper' : '[cheerful] 안녕!').attr('rows', sfx ? 1 : 2);
+}
+
+function renderDirect() {
+    const $list = $('#voice_cast_direct_list');
+    if (!$list.length) return;
+    const rows = directRows();
+    $list.empty();
+    rows.forEach((row, i) => {
+        const $row = $(`
+            <div class="vc_direct_row" data-i="${i}">
+                <div class="vc_direct_head">
+                    <select class="vc_field vc_direct_who" title="이 줄을 읽을 목소리"></select>
+                    <div class="vc_btn vc_direct_fresh" role="button" tabindex="0" aria-pressed="false" title="켜면 내장·내 소리 파일을 건너뛰고, 적은 설명 그대로 새 소리를 만들어요 (크레딧 사용)"><i class="fa-solid fa-wand-magic-sparkles"></i><span>일렙으로 생성</span></div>
+                    <select class="vc_field vc_direct_secs" style="width:auto" title="음악 길이 (길수록 크레딧이 더 들어요)">
+                        <option value="10">10초</option><option value="15">15초</option><option value="30">30초</option><option value="60">1분</option><option value="120">2분</option>
+                    </select>
+                    <div class="vc_btn vc_direct_vocal" role="button" tabindex="0" aria-pressed="false" title="켜면 노래(보컬)가 들어갈 수 있어요. 꺼 두면 연주곡만 나와요. 가사는 글에 같이 적어요."><i class="fa-solid fa-microphone-lines"></i><span>보컬</span></div>
+                    <div class="vc_btn vc_direct_keep" role="button" tabindex="0" title="이 음악을 🎵 배경음악 목록에 저장해요. 그러면 채팅에서 장면 배경음악으로 깔려요."><i class="fa-solid fa-floppy-disk"></i><span>배경음악으로 저장</span></div>
+                    <div class="vc_icon_btn vc_direct_one fa-solid fa-play" role="button" tabindex="0" title="이 줄만 읽기"></div>
+                    <div class="vc_icon_btn vc_direct_dl fa-solid fa-download" role="button" tabindex="0" title="이 줄만 파일로 받기"></div>
+                    <div class="vc_icon_btn vc_direct_del fa-solid fa-trash-can" role="button" tabindex="0" title="이 줄 지우기"></div>
+                </div>
+                <textarea class="vc_field vc_direct_text" rows="2" maxlength="${DIRECT_MAX_CHARS}" ></textarea>
+            </div>`);
+        $row.find('.vc_direct_who').html(directWhoOptions(String(row.who ?? '')));
+        $row.find('.vc_direct_text').val(row.text ?? '');
+        directRowKind($row, row);
+        $list.append($row);
+    });
+    $('#voice_cast_direct_add, #voice_cast_direct_add_sfx, #voice_cast_direct_add_music').toggleClass('vc_disabled', rows.length >= DIRECT_MAX_ROWS);
+}
+
+/** Put "[tag] " into the text box used last, where the cursor is. */
+function directInsertTag(tag) {
+    const rows = directRows();
+    const i = Math.min(Math.max(0, directFocus), rows.length - 1);
+    const box = $(`#voice_cast_direct_list .vc_direct_row[data-i="${i}"] .vc_direct_text`)[0];
+    if (!box) return;
+    const text = String(box.value ?? '');
+    const start = box.selectionStart ?? text.length;
+    const end = box.selectionEnd ?? start;
+    const piece = `[${tag}] `;
+    const next = (text.slice(0, start) + piece + text.slice(end)).slice(0, DIRECT_MAX_CHARS);
+    box.value = next;
+    rows[i].text = next;
+    save();
+    try { box.focus(); box.setSelectionRange(start + piece.length, start + piece.length); } catch { /* ignore */ }
+}
+
+function renderDirectTags() {
+    const $box = $('#voice_cast_direct_tags');
+    if (!$box.length || $box.children().length) return;
+    for (const [group, tags] of DIRECT_TAGS) {
+        const $g = $('<div class="vc_direct_tag_group"><div class="vc_direct_tag_title"></div><div class="vc_direct_tag_chips"></div></div>');
+        $g.find('.vc_direct_tag_title').text(group);
+        for (const [tag, ko] of tags) {
+            const $c = $('<div class="vc_btn vc_direct_tag" role="button" tabindex="0"><b></b><small></small></div>');
+            $c.attr('data-tag', tag).attr('title', `[${tag}] 넣기`);
+            $c.find('b').text(tag);
+            $c.find('small').text(ko);
+            $g.find('.vc_direct_tag_chips').append($c);
+        }
+        $box.append($g);
+    }
+}
+
+function bindDirectUI() {
+    const rowOf = el => Number($(el).closest('.vc_direct_row').attr('data-i'));
+    renderDirectTags();
+    $('#voice_cast_direct_tags').on('mousedown', '.vc_direct_tag', (e) => e.preventDefault()) // keep the cursor where it is
+        .on('click keydown', '.vc_direct_tag', function (e) {
+            if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            directInsertTag(String(this.dataset.tag));
+        });
+    $('#voice_cast_direct_list').on('focusin', '.vc_direct_text', function () { directFocus = rowOf(this); });
+    $('#voice_cast_direct_list')
+        .on('change', '.vc_direct_who', function () {
+            const row = directRows()[rowOf(this)];
+            if (!row) return;
+            row.who = String($(this).val() ?? '');
+            save();
+            directRowKind($(this).closest('.vc_direct_row'), row);
+        })
+        .on('input change', '.vc_direct_text', function () {
+            const row = directRows()[rowOf(this)];
+            if (!row) return;
+            row.text = String($(this).val() ?? '').slice(0, DIRECT_MAX_CHARS);
+            save();
+        })
+        .on('click keydown', '.vc_direct_fresh', function (e) {
+            if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            const row = directRows()[rowOf(this)];
+            if (!row) return;
+            if (row.fresh) delete row.fresh; else row.fresh = true;
+            save();
+            directRowKind($(this).closest('.vc_direct_row'), row);
+            if (row.fresh && !sfxGenReady()) directStatus('효과음 모델(서버 플러그인)이 연결돼 있어야 돼요. 지금은 평소처럼 파일이나 목소리로 나와요. 🔔 효과음 탭에서 확인해 주세요.');
+        })
+        .on('change', '.vc_direct_secs', function () {
+            const row = directRows()[rowOf(this)];
+            if (!row) return;
+            row.secs = Number(this.value) || MUSIC_DEFAULT_SECONDS;
+            save();
+        })
+        .on('click keydown', '.vc_direct_vocal', function (e) {
+            if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            const row = directRows()[rowOf(this)];
+            if (!row) return;
+            if (row.vocal) delete row.vocal; else row.vocal = true;
+            save();
+            directRowKind($(this).closest('.vc_direct_row'), row);
+        })
+        .on('click keydown', '.vc_direct_keep', function (e) {
+            if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            const row = directRows()[rowOf(this)];
+            if (String(row?.who ?? '') === 'sfx') directKeepSfx(rowOf(this)); else directKeepMusic(rowOf(this));
+        })
+        .on('click', '.vc_direct_one', function () { directPlay([rowOf(this)]); })
+        .on('click', '.vc_direct_dl', function () { directSave([rowOf(this)]); })
+        .on('click', '.vc_direct_del', function () {
+            const rows = directRows();
+            directStop();
+            rows.splice(rowOf(this), 1);
+            save();
+            renderDirect();
+        });
+    const addRow = (kind) => {
+        const sfx = kind === true || kind === 'sfx' || kind === 'music';
+        const rows = directRows();
+        if (rows.length >= DIRECT_MAX_ROWS) { directStatus(`줄은 ${DIRECT_MAX_ROWS}개까지 만들 수 있어요.`); return; }
+        // a new spoken row starts with the voice of the last spoken row
+        const lastVoice = [...rows].reverse().find(r => String(r.who ?? '') !== 'sfx')?.who ?? '';
+        const only = rows.length === 1 && !String(rows[0].text ?? '').trim();
+        const row = { who: kind === 'music' ? 'music' : sfx ? 'sfx' : String(lastVoice), text: '' };
+        if (only && sfx) rows[0] = row; else rows.push(row); // the empty first row becomes the sound row
+        save();
+        renderDirect();
+        $('#voice_cast_direct_list .vc_direct_text').last().trigger('focus');
+    };
+    $('#voice_cast_direct_add').on('click', () => addRow(false));
+    $('#voice_cast_direct_add_sfx').on('click', () => addRow(true));
+    $('#voice_cast_direct_add_music').on('click', () => addRow('music'));
+    $('#voice_cast_direct_play').on('click', () => directPlay());
+    $('#voice_cast_direct_stop').on('click', () => { directStop(); directStatus(''); });
+    $('#voice_cast_direct_save').on('click', () => directSave());
+    renderDirect();
+}
+
+/**
+ * The strip at the top of the settings window: quick toggles and saved audio.
+ * Buttons other extensions register (addQuickAction) are still accepted, but no longer shown here:
+ * such an extension has its own entry in the wand menu.
+ */
+function renderQuickStrip() {
+    const $strip = $('#voice_cast_quick_strip');
+    if (!$strip.length) return;
+    const s = getSettings();
+    const items = [
+        { id: 'lang', icon: 'fa-language', label: `음성 언어: ${voiceLangLabel()}`, hint: '누를 때마다 화면대로 → 원문 → AI 번역', run: () => cycleVoiceLang() },
+        { id: 'inline', icon: 'fa-rocket', label: `바로 듣기: ${s.inlineTags ? '켜짐' : '꺼짐'}`, on: !!s.inlineTags, hint: '기다림 없이 바로 듣기 — 답변을 쓸 때 대본도 같이 만들어요', run: () => setInlineTags(!getSettings().inlineTags) },
+        { id: 'sfx', icon: 'fa-bell', label: `효과음: ${s.sfxEnabled ? '켜짐' : '꺼짐'}`, on: !!s.sfxEnabled, hint: '', run: () => setSfx(!getSettings().sfxEnabled) },
+        { id: 'saved', icon: 'fa-list', label: '이 채팅 대사 음성', hint: '', run: () => openSavedList() },
+        { id: 'all', icon: 'fa-folder-open', label: '모든 대사 음성 · ⭐', hint: '깡통·캐릭터별로 골라 보기', run: () => openAllVoices() },
+    ];
+    $strip.empty();
+    for (const it of items) {
+        const $b = $('<div class="vc_btn vc_quick_chip" role="button" tabindex="0"><i class="fa-solid"></i><span></span></div>');
+        $b.attr('data-id', it.id).toggleClass('vc_on', it.on === true);
+        if (it.hint) $b.attr('title', it.hint);
+        $b.find('i').addClass(it.icon || 'fa-bolt');
+        $b.find('span').text(it.label);
+        $b.on('click keydown', (e) => {
+            if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            it.run();
+            setTimeout(renderQuickStrip, 0);
+        });
+        $strip.append($b);
+    }
 }
 
 async function openQuickMenu() {
@@ -6330,6 +7304,7 @@ function settingsHtml() {
                     <button type="button" id="voice_cast_generation_toggle" class="vc_btn" title="미리 만들기를 포함한 새 생성을 막아요. 지금 듣는 대사는 끝까지 재생해요.">음성 생성 중지</button>
                     <div id="voice_cast_show_script" class="vc_btn"><i class="fa-solid fa-scroll"></i><span>마지막 대본</span></div>
                 </div>
+                <div id="voice_cast_quick_strip" class="vc_quick_strip" role="toolbar" aria-label="빠른 메뉴"></div>
                 <div id="voice_cast_listening_hint" class="vc_hint"></div>
                 <div id="voice_cast_generation_status" class="vc_hint" role="status" aria-live="polite"></div>
             </div>
@@ -6341,6 +7316,8 @@ function settingsHtml() {
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="acting"><span class="vc_tab_name">🧠 대사 분류</span><span class="vc_badge" data-badge="acting"></span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="perform"><span class="vc_tab_name">🎬 연기</span><span class="vc_badge" data-badge="perform"></span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="sfx"><span class="vc_tab_name">🔔 효과음</span><span class="vc_badge" data-badge="sfx"></span></div>
+                    <div class="vc_tab" role="tab" tabindex="0" data-tab="bgm"><span class="vc_tab_name">🎵 배경음악</span><span class="vc_badge" data-badge="bgm"></span></div>
+                    <div class="vc_tab" role="tab" tabindex="0" data-tab="direct"><span class="vc_tab_name">🎙️ 대사 스튜디오</span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="view"><span class="vc_tab_name">🎨 화면</span><span class="vc_badge" data-badge="view"></span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="store"><span class="vc_tab_name">💾 저장 · 백업</span><span class="vc_badge" data-badge="store"></span></div>
                     <div class="vc_tab" role="tab" tabindex="0" data-tab="advanced"><span class="vc_tab_name">⚙️ 고급</span></div>
@@ -6580,6 +7557,27 @@ function settingsHtml() {
                 <label class="vc_check vc_sw"><input id="voice_cast_sfx_generate" type="checkbox" /><span>없는 소리는 ElevenLabs로 만들기</span></label>
                 <div class="vc_hint vc_sub">끄면 파일이 있는 소리만 나와요. 엉뚱한 소리가 나거나 크레딧이 아까울 때 꺼두세요.</div>
                 <div class="vc_hint">내장 소리에 맞는 게 없으면 ElevenLabs [태그]로 만들어요. 이건 Eleven v3 / v4 / v4 Turbo처럼 [태그]를 아는 모델에서만 나와요. 효과음은 대사와 섞지 않고 대본에 🔔 효과음 줄로 따로 들어가서, 편집기에서 고치거나 지울 수 있어요. 켠 뒤 새로 분류하는 메시지부터 들어가요.</div>
+                <div class="vc_row">
+                    <label>🧩 효과음 모델 (서버 플러그인 · 선택)</label>
+                    <div id="voice_cast_sfxgen_check" class="vc_btn" title="MultiCast Sound 플러그인이 깔려 있는지 확인해요"><i class="fa-solid fa-plug"></i><span>연결 확인</span></div>
+                </div>
+                <div id="voice_cast_sfxgen_status" class="vc_hint vc_sub"></div>
+                <div id="voice_cast_sfxgen_block" style="display:none">
+                    <label class="vc_check vc_sw"><input id="voice_cast_sfx_engine" type="checkbox" /><span>없는 소리를 효과음 모델로 만들기</span></label>
+                    <div class="vc_hint vc_sub">목소리가 흉내 내는 대신 ElevenLabs 효과음 모델이 소리를 만들어요. 한 번 만든 소리는 저장해 두고 다시 써요.</div>
+                    <div class="vc_row">
+                        <label for="voice_cast_sfxgen_seconds">만들 소리 길이</label>
+                        <select id="voice_cast_sfxgen_seconds" class="vc_field" style="width:auto">
+                            <option value="1">1초 (약 11 크레딧)</option>
+                            <option value="2">2초 (약 22 크레딧)</option>
+                            <option value="3">3초 (약 33 크레딧)</option>
+                            <option value="5">5초 (약 55 크레딧)</option>
+                            <option value="8">8초 (약 88 크레딧)</option>
+                            <option value="0">알아서 (약 100 크레딧)</option>
+                        </select>
+                    </div>
+                    <div class="vc_hint vc_sub">길이를 정하면 초당으로 계산돼서 싸요. 소리가 잘리면 늘려 보세요. 배경으로 깔리는 소리는 따로 12초로 만들어요.</div>
+                </div>
                 <div class="vc_custom_sfx">
                     <div class="vc_row vc_custom_sfx_head" style="flex-wrap:wrap;gap:4px">
                         <div class="vc_custom_sfx_toggle" role="button" tabindex="0" aria-expanded="false" title="눌러서 목록을 펴거나 접어요"><i class="fa-solid fa-chevron-right"></i><b>🎧 내 효과음</b><span class="vc_custom_sfx_count"></span></div>
@@ -6596,6 +7594,67 @@ function settingsHtml() {
                 </div>
                 <label for="voice_cast_sfx_voice">효과음에 쓸 목소리 (비우면 '성별 모름' 목소리)</label>
                 <select id="voice_cast_sfx_voice" class="vc_field"></select>
+                    </div>
+                </section>
+                <section class="vc_page" data-group="bgm" role="tabpanel" hidden>
+                    <div class="vc_page_title">🎵 배경음악</div>
+                    <div class="vc_group_body">
+                <label class="vc_check vc_sw"><input id="voice_cast_bgm" type="checkbox" /><span>장면에 맞춰 배경음악 깔기</span></label>
+                <div class="vc_hint vc_sub">아래 목록에서 장면 분위기에 맞는 음악을 깡통이 하나 골라서 대사 밑에 깔아요.</div>
+                <div class="vc_hint vc_sub">한 번에 한 곡만 나오고, 분위기가 바뀌면 다른 곡으로 넘어가요. 새로 분류하는 메시지부터 적용돼요.</div>
+                <label class="vc_check vc_sw"><input id="voice_cast_bgm_auto" type="checkbox" /><span>어울리는 음악이 없으면 새로 만들기</span></label>
+                <div id="voice_cast_bgm_auto_hint" class="vc_hint vc_sub"></div>
+                <div class="vc_row" id="voice_cast_bgm_auto_row">
+                    <label for="voice_cast_bgm_seconds">새로 만들 길이 · 하루 최대</label>
+                    <div style="display:flex;gap:6px">
+                        <select id="voice_cast_bgm_seconds" class="vc_field" style="width:auto"><option value="10">10초 (약 150)</option><option value="15">15초 (약 225)</option><option value="30">30초 (약 450)</option></select>
+                        <select id="voice_cast_bgm_auto_max" class="vc_field" style="width:auto"><option value="3">3곡</option><option value="5">5곡</option><option value="10">10곡</option><option value="0">제한 없음</option></select>
+                    </div>
+                </div>
+                <label>배경음악 볼륨: <span id="voice_cast_bgm_volume_val"></span></label>
+                <input id="voice_cast_bgm_volume" type="range" min="0.05" max="0.8" step="0.05" />
+                <div class="vc_section_title">음악 목록</div>
+                <div class="vc_hint vc_sub">오른쪽 칸이 분위기 이름이에요 (영어). 깡통이 이 이름을 보고 골라요. 예: calm music, tense music</div>
+                <div id="voice_cast_bgm_list" class="vc_custom_sfx_list"></div>
+                <div class="vc_direct_actions">
+                    <div id="voice_cast_bgm_add" class="vc_btn" title="가진 음악 파일을 추가해요 (플러그인 없이도 돼요)"><i class="fa-solid fa-plus"></i><span>파일 추가</span></div>
+                    <input id="voice_cast_bgm_file" type="file" accept="audio/*" multiple hidden />
+                </div>
+                <div class="vc_section_title">새 음악 만들기</div>
+                <div id="voice_cast_bgm_maker_hint" class="vc_hint vc_sub"></div>
+                <div id="voice_cast_bgm_maker">
+                    <input id="voice_cast_bgm_prompt" type="text" class="vc_field" placeholder="분위기를 영어로: calm morning, acoustic guitar" />
+                    <div class="vc_direct_actions">
+                        <select id="voice_cast_bgm_secs" class="vc_field" style="width:auto" title="길이">
+                            <option value="10">10초</option><option value="15">15초</option><option value="30">30초</option><option value="60">1분</option>
+                        </select>
+                        <div id="voice_cast_bgm_make" class="vc_btn"><i class="fa-solid fa-music"></i><span>만들기</span></div>
+                    </div>
+                </div>
+                <div id="voice_cast_bgm_status" class="vc_hint vc_sub" role="status" aria-live="polite"></div>
+                    </div>
+                </section>
+                <section class="vc_page" data-group="direct" role="tabpanel" hidden>
+                    <div class="vc_page_title">🎙️ 대사 스튜디오</div>
+                    <div class="vc_group_body">
+                <div class="vc_hint">채팅과 상관없이, 적은 글을 고른 목소리로 그대로 읽어요. [cheerful] 같은 태그도 적은 대로 보내요.</div>
+                <div class="vc_hint vc_sub">캐릭터를 고르면 그 캐릭터의 목소리 · 억양 · 음량을 따라요. 읽을 때 크레딧을 쓰고, 같은 글은 다시 안 만들어요.</div>
+                <div class="vc_hint vc_sub">소리를 넣으려면 아래 "+ 🔔 효과음 줄"을 눌러요. 영어로 소리 이름만 적으면 돼요 (예: zipper).</div>
+                <details class="vc_direct_tags">
+                    <summary>🏷️ 태그 목록 (누르면 글에 들어가요)</summary>
+                    <div class="vc_hint vc_sub">ElevenLabs v3 · v4가 알아듣는 태그예요. 목록에 없어도 영어로 쓰면 돼요 (예: [nervous laugh]).</div>
+                    <div id="voice_cast_direct_tags"></div>
+                </details>
+                <div id="voice_cast_direct_list" class="vc_direct_list"></div>
+                <div class="vc_direct_actions">
+                    <div id="voice_cast_direct_add" class="vc_btn" title="줄을 하나 더 만들어요. 줄마다 다른 목소리를 고를 수 있어요."><i class="fa-solid fa-plus"></i><span>대사 줄</span></div>
+                    <div id="voice_cast_direct_add_sfx" class="vc_btn" title="효과음 줄을 하나 더 만들어요. 영어로 소리 이름만 적으면 돼요."><i class="fa-solid fa-plus"></i><span>🔔 효과음 줄</span></div>
+                    <div id="voice_cast_direct_add_music" class="vc_btn" title="음악 줄을 만들어요. 분위기를 영어로 적으면 음악이 나와요. (MultiCast Sound 플러그인 필요)"><i class="fa-solid fa-plus"></i><span>🎵 음악 줄</span></div>
+                    <div id="voice_cast_direct_play" class="vc_btn"><i class="fa-solid fa-play"></i><span>전부 읽기</span></div>
+                    <div id="voice_cast_direct_stop" class="vc_btn"><i class="fa-solid fa-stop"></i><span>멈춤</span></div>
+                    <div id="voice_cast_direct_save" class="vc_btn" title="위에서부터 차례로 이어 붙인 파일 하나로 받아요"><i class="fa-solid fa-download"></i><span>한 파일로 저장</span></div>
+                </div>
+                <div id="voice_cast_direct_status" class="vc_hint vc_sub" role="status" aria-live="polite"></div>
                     </div>
                 </section>
                 <section class="vc_page" data-group="view" role="tabpanel" hidden>
@@ -6763,6 +7822,35 @@ function bindSettingsUI() {
     });
     bindCheck('#voice_cast_use_tags', 'useTags');
     bindCheck('#voice_cast_normalize', 'normalize');
+    bindCheck('#voice_cast_sfx_engine', 'sfxEngine');
+    $('#voice_cast_bgm').prop('checked', s.bgm !== false).on('change', function () { s.bgm = !!this.checked; save(); setTimeout(updateInlinePrompt, 0); });
+    $('#voice_cast_bgm_auto').prop('checked', !!s.bgmAuto).on('change', function () { s.bgmAuto = !!this.checked; save(); syncBgmMaker(); setTimeout(updateInlinePrompt, 0); });
+    $('#voice_cast_bgm_seconds').val(String([10, 15, 30].includes(Number(s.bgmSeconds)) ? Number(s.bgmSeconds) : 10)).on('change', function () { s.bgmSeconds = Number(this.value) || 10; save(); });
+    $('#voice_cast_bgm_auto_max').val(String([3, 5, 10, 0].includes(Number(s.bgmAutoMax)) ? Number(s.bgmAutoMax) : 5)).on('change', function () { s.bgmAutoMax = Number(this.value) || 0; save(); syncBgmMaker(); });
+    {
+        const show = () => $('#voice_cast_bgm_volume_val').text(`${Math.round((Number(s.bgmVolume) || 0.25) * 100)}%`);
+        $('#voice_cast_bgm_volume').val(Number(s.bgmVolume) || 0.25).on('input change', function () {
+            s.bgmVolume = Number(this.value) || 0.25;
+            show();
+            save();
+            // music that is playing follows the slider
+            for (const a of activeBeds()) if (a._vcMusic) { a._vcBase = Math.min(1, (Number(s.volume) || 0) * bedLevel(a._vcKey)); }
+            balanceBeds(200);
+        });
+        show();
+    }
+    $('#voice_cast_sfxgen_seconds').val(String(Number(s.sfxGenSeconds) || 0)).on('change', function () {
+        s.sfxGenSeconds = Number(this.value) || 0;
+        save();
+    });
+    if ($('#voice_cast_sfxgen_seconds').val() === null) $('#voice_cast_sfxgen_seconds').val('3');
+    $('#voice_cast_sfxgen_check').on('click', async function () {
+        $('#voice_cast_sfxgen_status').text('확인하는 중…');
+        await probeSoundPlugin();
+    });
+    syncSoundPluginUI();
+    bindDirectUI();
+    bindBgmUI();
     $('#voice_cast_normalize_reset').on('click', function (e) {
         e.preventDefault();
         s.loudStats = {};
@@ -7007,7 +8095,7 @@ function bindSettingsUI() {
 // Settings window: open / close / tabs (the drawer only keeps on-off, stop and the open button)
 // ---------------------------------------------------------------------------
 
-const SETTINGS_TABS = ['start', 'cast', 'play', 'acting', 'perform', 'sfx', 'view', 'store', 'advanced'];
+const SETTINGS_TABS = ['start', 'cast', 'play', 'acting', 'perform', 'sfx', 'bgm', 'direct', 'view', 'store', 'advanced'];
 
 function settingsWindowOpen() {
     const el = document.getElementById('voice_cast_overlay');
@@ -7037,6 +8125,8 @@ function openSettingsWindow(tab) {
     showSettingsTab(tab || getSettings().panelTab || SETTINGS_TABS[0], { remember: !!tab });
     $('#voice_cast_settings').trigger('vc:open');
     syncSettingsDecor();
+    renderQuickStrip();
+    renderDirect();
     try { document.getElementById('voice_cast_settings')?.focus({ preventScroll: true }); } catch { /* ignore */ }
 }
 
@@ -7044,6 +8134,8 @@ function closeSettingsWindow() {
     const overlay = document.getElementById('voice_cast_overlay');
     if (!overlay || overlay.hidden) return;
     stopPreview();
+    directStop();
+    stopBgmPreview();
     overlay.hidden = true;
 }
 
@@ -7204,6 +8296,7 @@ function syncSettingsDecor() {
     $('#voice_cast_mode_hint').text(MODE_HINTS[mode] ?? '');
     $('#voice_cast_inline_stats').toggle(mode === 'inline');
     updateGroupBadges();
+    renderQuickStrip();
 }
 
 function updateGroupBadges() {
@@ -7219,7 +8312,9 @@ function updateGroupBadges() {
     put('play', listenBits.join(' · '));
     put('acting', { full: '전체 분류', fast: '⚡ 빠른 분류', inline: '🚀 바로 듣기', solo: '👤 1인' }[classifyMode()]);
     put('perform', { subtle: '은은하게', natural: '자연스럽게', strong: '과감하게' }[s.emotionLevel] ?? '');
-    const mine = (s.customSfx ?? []).length;
+    const tunes = (s.customSfx ?? []).filter(isMusicEntry).length;
+    put('bgm', s.bgm === false ? '꺼짐' : tunes ? `${tunes}곡` : '음악 없음');
+    const mine = (s.customSfx ?? []).length - tunes;
     put('sfx', s.sfxEnabled ? ['켜짐', s.adultSfx && '🔞', mine && `내 소리 ${mine}`].filter(Boolean).join(' · ') : '꺼짐');
     put('view', [s.player && '플레이어', s.highlight && '형광펜', s.quickButtons && '🔊📜'].filter(Boolean).join(' · '));
     if (storeIndex) {
@@ -7678,9 +8773,10 @@ window.MultiCastTTS = Object.freeze({
         if (!action || !action.id || typeof action.run !== 'function') return false;
         const icon = /^fa-[a-z0-9-]+$/.test(String(action.icon ?? '')) ? action.icon : 'fa-puzzle-piece';
         quickActions.set(String(action.id), { id: String(action.id), icon, label: String(action.label ?? action.id), hint: String(action.hint ?? ''), run: action.run });
+        renderQuickStrip();
         return true;
     },
-    removeQuickAction: (id) => quickActions.delete(String(id)),
+    removeQuickAction: (id) => { const had = quickActions.delete(String(id)); renderQuickStrip(); return had; },
 });
 
 jQuery(async () => {
@@ -7736,7 +8832,11 @@ jQuery(async () => {
     }
     eventSource.on(event_types.MORE_MESSAGES_LOADED, injectButtons);
     eventSource.on(event_types.MESSAGE_SWIPED, (id) => { if (playingMessageId === Number(id)) stopPlayback(); });
-    eventSource.on(event_types.APP_READY, () => { loadVoices(false).catch(() => {}); addWandItem(); });
+    eventSource.on(event_types.APP_READY, () => {
+        loadVoices(false).catch(() => {});
+        addWandItem();
+        if (getSettings().soundPluginSeen) probeSoundPlugin().catch(() => {});
+    });
     addWandItem();
     // Reload voices when the ElevenLabs key is set/changed from the key button
     for (const ev of [event_types.SECRET_WRITTEN, event_types.SECRET_ROTATED, event_types.SECRET_DELETED]) {
