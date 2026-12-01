@@ -205,12 +205,12 @@ function v4Tags() {
 /** The classifier's rule for a line's delivery tag. `key` is how the field is written in that output format. */
 function tagRule(key, empty) {
     if (!v4Tags()) {
-        return `- ${key}: ONE short English delivery tag for voice acting, describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sarcastic, cold, flustered, excited, laughing, sighing, whispering, angry, shouting, crying, pleading. ${empty}`;
+        return `- ${key}: ONE short English delivery tag for voice acting, describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sarcastic, cold, flustered, excited, laughing, scoffing, sighing, groaning, yawning, whispering, angry, shouting, crying, pleading. ${empty}`;
     }
     return [
         `- ${key}: a short English delivery tag for voice acting, describing HOW the line is said. Usually ONE word for the feeling. Add a second part after a comma ONLY when the text clearly shows both a feeling and a manner of speaking, e.g. "anxious, whispering", "playful, softly", "bitter, slowly". Never put two feelings, or two parts that pull against each other, in one tag. ${empty}`,
         '  feelings: soft, warm, calm, peaceful, content, firm, serious, irritated, frustrated, stressed, amused, teasing, playful, hesitant, nervous, anxious, vulnerable, threatened, sad, wistful, despairing, tired, bored, distant, sarcastic, cold, bitter, flustered, confused, curious, thoughtful, proud, excited, amazed, angry, scared, pleading',
-        '  manners: whispering, softly, quietly, hushed, barely audible, shouting, booming, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, chuckles, giggles, snorts, stifling laughter, sighing, exhales sharply, inhales deeply, gasps, clears throat, crying, sobbing, starts crying',
+        '  manners: whispering, softly, quietly, hushed, barely audible, shouting, booming, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, groans, tsk, hums, yawns, exhales sharply, inhales deeply, gasps, clears throat, crying, sobbing, starts crying',
     ].join('\n');
 }
 
@@ -7447,7 +7447,8 @@ const DIRECT_TAGS = [
         ['slowly', '천천히'], ['rushed', '급하게'], ['drawn out', '늘어지게'], ['snappy', '딱딱 끊어서'], ['short pause', '짧게 쉼'], ['long pause', '길게 쉼'],
     ]],
     ['반응 소리', [
-        ['laughs', '웃음'], ['chuckles', '낮게 웃음'], ['giggles', '킥킥'], ['sighs', '한숨'], ['gasps', '헉'], ['clears throat', '헛기침'],
+        ['laughs', '웃음'], ['chuckles', '낮게 웃음'], ['giggles', '킥킥'], ['scoffs', '코웃음'], ['tsk', '쯧 혀 차기'], ['sighs', '한숨'],
+        ['groans', '끙 앓는 소리'], ['yawns', '하품'], ['hums', '흥얼거림'], ['gasps', '헉'], ['clears throat', '헛기침'],
         ['exhales sharply', '숨을 훅 내쉼'], ['inhales deeply', '깊게 들이쉼'], ['crying', '울면서'], ['starts crying', '울기 시작'],
     ]],
     ['억양', [
