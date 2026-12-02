@@ -70,6 +70,7 @@ const defaultSettings = Object.freeze({
     femaleVoiceId: '',
     unknownVoiceId: '',
     sfxEnabled: false,
+    playerSeen: false,      // ⏯ while idle plays the message filling the screen (off: goes on from the line heard last)
     player: true,           // bottom mini player (swipe up / tap the little handle)       
     sfxVoiceId: '',
     sfxLocal: true,
@@ -3505,10 +3506,37 @@ async function waitWhilePaused(mySession, generationToken = generationEpoch) {
 }
 
 /** ⏯ — pause/resume; when nothing is playing, plays the last message. */
+/** The voiceable message taking up the biggest part of the chat view right now, or null. */
+function mostVisibleMessageId() {
+    const box = document.getElementById('chat')?.getBoundingClientRect();
+    if (!box || box.height <= 0) return null;
+    const chat = SillyTavern.getContext().chat ?? [];
+    let best = null;
+    let bestPx = 0;
+    for (const el of document.querySelectorAll('#chat .mes[mesid]')) {
+        const r = el.getBoundingClientRect();
+        const px = Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top);
+        if (px <= bestPx) continue;
+        const id = Number(el.getAttribute('mesid'));
+        if (Number.isNaN(id) || !isVoiceableMessage(chat[id])) continue;
+        best = id;
+        bestPx = px;
+    }
+    return best;
+}
+
 function togglePause() {
     const busy = playingMessageId !== null || linePlay || clipPlayKey;
-    if (!busy && lastLine && stepLine(1, { quiet: true })) return; // ⏯ while idle: go on from the line heard last
     if (!busy) {
+        // ⏯ while idle, with "보이는 메시지부터" on: the message filling most of the screen. Heard there before → go on from that line;
+        // otherwise play it from the start (made now if it has no voices yet, the saved ones if it has).
+        const seen = getSettings().playerSeen ? mostVisibleMessageId() : null;
+        if (seen !== null) {
+            if (lastLine?.messageId === seen && stepLine(1, { quiet: true })) return;
+            playMessage(seen);
+            return;
+        }
+        if (lastLine && stepLine(1, { quiet: true })) return;
         const chat = SillyTavern.getContext().chat ?? [];
         for (let j = chat.length - 1; j >= 0; j--) {
             if (chat[j] && !chat[j].is_system && !chat[j].is_user) { playMessage(j); return; }
@@ -4863,6 +4891,7 @@ function buildPlayer() {
                     <div class="vc_pbtn" data-act="next" title="다음 대사"><i class="fa-solid fa-forward-step"></i></div>
                     <div class="vc_pbtn" data-act="stop" title="정지"><i class="fa-solid fa-stop"></i></div>
                     <div class="vc_pbtn vc_pbtn_step" data-act="step" title="한 줄씩 듣기 (⏭ 누를 때마다 한 대사)">1</div>
+                    <div class="vc_pbtn" data-act="script" title="대본 편집 (재생 중인 메시지, 아니면 화면에 제일 크게 보이는 메시지)"><i class="fa-solid fa-scroll"></i></div>
                 </div>
             </div>
         </div>`);
@@ -4884,6 +4913,10 @@ function buildPlayer() {
             $('#voice_cast_step').prop('checked', getSettings().stepMode);
             toastr.info(getSettings().stepMode ? '한 줄씩 듣기: ⏭ 누를 때마다 한 대사씩' : '한 줄씩 듣기 끔', 'MultiCast TTS', { timeOut: 1500 });
             updatePlayer();
+        }
+        else if (act === 'script') {
+            const id = playingMessageId ?? mostVisibleMessageId();
+            if (id !== null) openScriptEditor(id);
         }
         else if (act === 'prev') skipLine(-1);
         else if (act === 'next') skipLine(1);
@@ -4925,7 +4958,7 @@ function updatePlayer() {
     $p[0].style.setProperty('--vc-c', color);
     $p.find('.vc_player_avatar').text(isSfx ? '🔔' : [...name][0]?.toUpperCase() ?? '?').attr('title', name);
     $p.find('.vc_player_pos').text(busy && nowPlaying.total ? `${nowPlaying.index + 1}/${nowPlaying.total}` : '');
-    $p.find('.vc_player_card').attr('title', busy ? `${name}${line?.type === 'thought' ? ' (속마음)' : ''}${paused ? ' · 일시정지' : ''}` : '대기 중 · ⏯ 누르면 마지막 메시지 재생');
+    $p.find('.vc_player_card').attr('title', busy ? `${name}${line?.type === 'thought' ? ' (속마음)' : ''}${paused ? ' · 일시정지' : ''}` : (getSettings().playerSeen ? '대기 중 · ⏯ 누르면 화면에 제일 크게 보이는 메시지 재생' : '대기 중 · ⏯ 누르면 마지막 메시지 재생'));
     $p.find('.vc_pbtn_step').toggleClass('vc_on', !!getSettings().stepMode);
     $p.find('.vc_pbtn_main i').attr('class', `fa-solid ${busy && !paused ? 'fa-pause' : 'fa-play'}`);
 }
@@ -8890,6 +8923,7 @@ function settingsHtml() {
                     <div class="vc_page_title">🎨 화면</div>
                     <div class="vc_group_body">
                 <label class="vc_check vc_sw" title="입력창 위에 작은 손잡이가 생겨요. 위로 밀거나 누르면 플레이어가 올라와요."><input id="voice_cast_player" type="checkbox" /><span>🎧 하단 플레이어</span></label>
+                <label class="vc_check vc_sw" title="켜면: 아무것도 재생 중이 아닐 때 ⏯를 누르면 지금 화면에 제일 크게 보이는 메시지를 재생해요. 음성이 없으면 그 자리에서 만들어요. 끄면: 예전처럼 마지막으로 들은 줄부터 이어서 나와요."><input id="voice_cast_player_seen" type="checkbox" /><span>👀 ⏯는 보이는 메시지부터</span></label>
                 <div class="vc_hint vc_sub">입력창 위 짧은 선을 위로 밀거나 눌러서 열어요</div>
                 <label class="vc_check vc_sw" title="메시지 … 메뉴를 열지 않아도 🔊(재생)과 📜(대본) 버튼이 메시지에 바로 보여요."><input id="voice_cast_quick" type="checkbox" /><span>🔊 📜 버튼 메시지에 바로 보이기</span></label>
                 <label class="vc_check vc_sw"><input id="voice_cast_highlight" type="checkbox" /><span>읽는 대사 채팅에 형광펜 표시</span></label>
@@ -9004,6 +9038,8 @@ function bindSettingsUI() {
     });
     bindCheck('#voice_cast_quick', 'quickButtons');
     bindCheck('#voice_cast_player', 'player');
+    bindCheck('#voice_cast_player_seen', 'playerSeen');
+    $('#voice_cast_player_seen').on('change', updatePlayer);
     $('#voice_cast_player').on('change', applyPlayerSetting);
     bindCheck('#voice_cast_line_btns', 'lineButtons');
     bindCheck('#voice_cast_hold', 'holdToPlay');
