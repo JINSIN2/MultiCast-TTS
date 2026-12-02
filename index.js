@@ -1952,6 +1952,20 @@ function sfxOwners(c) {
     return c?.who ? [c.who] : [];
 }
 
+/**
+ * A sound a character makes ("[panting, by Name]") never plays under that same character's next line: one mouth
+ * can't pant and talk at once, so it takes its own turn. Under someone else's line it may still overlap.
+ */
+function sfxMouthBusy(fx, lines, i) {
+    if (!fx?.by) return false;
+    for (let j = i + 1; j < lines.length; j++) {
+        const src = lines[j]?.src;
+        if (!src || src.type === 'sfx') continue;
+        return sfxOwnerIs(src.speaker, fx.by);
+    }
+    return false;
+}
+
 /** Under the voices or in its own turn: the sound's own choice when it has one, else the 겹쳐 재생 switch. */
 function sfxOverlaid(key) {
     const id = customSfxIdFromKey(key);
@@ -4138,7 +4152,7 @@ async function playMessage(messageId, { force = false, script: givenScript = nul
             const lineText = lines[i].src.orig ?? lines[i].src.text;
             // 겹쳐 재생: a sound effect starts and the next line follows right away
             const loopSfx = !!fx && sfxIsBed(lines[i].src, fx);
-            if (fx && (loopSfx || sfxOverlaid(lines[i].src.audioKey))) {
+            if (fx && (loopSfx || (sfxOverlaid(lines[i].src.audioKey) && !sfxMouthBusy(fx, lines, i)))) {
                 await waitWhilePaused(mySession, generationAtStart);
                 if (mySession !== session || generationAtStart !== generationEpoch) return;
                 if (loopSfx) playBed(url, lines[i].src, fx); // loops under the voices till "[stop]", its seconds, or the message ends
