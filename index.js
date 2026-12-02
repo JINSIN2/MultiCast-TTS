@@ -3533,6 +3533,11 @@ function togglePause() {
         const seen = getSettings().playerSeen ? mostVisibleMessageId() : null;
         if (seen !== null) {
             if (lastLine?.messageId === seen && stepLine(1, { quiet: true })) return;
+            // 📖 읽다가: a message not split into lines yet is only split (▶ per line); ⏯ again then reads it
+            if (readMode() !== 'off' && !hasScriptFor(SillyTavern.getContext().chat?.[seen])) {
+                prepareMessage(seen);
+                return;
+            }
             playMessage(seen);
             return;
         }
