@@ -1911,6 +1911,8 @@ body.salty .vc_ui {
 
 #voice_cast_settings .vc_custom_sfx_who {
     flex: 0 1 auto;
+    justify-content: flex-start !important;
+    text-align: left !important;
     min-width: 0;
     max-width: 100%;
     overflow: hidden;

@@ -5532,7 +5532,7 @@ function customSfxLayLabel(lay) {
 function customSfxWhoLabel(c, owners) {
     if (sfxOffHere(c)) return '🚫 이 깡통에선 안 씀';
     if (owners.length) return `🎭 ${owners.join(', ')}`;
-    return c.voice ? '🗣️ 아직 아무도 (목소리가 연기)' : '🎭 누구나';
+    return c.voice ? '🗣️ 목소리가 연기' : '🎭 누구나';
 }
 
 /** The first name of every character in the cast of the bot that is open now, for "whose sound is this". */
@@ -5556,7 +5556,7 @@ async function pickCustomSfxOwners(c) {
     const ctx = SillyTavern.getContext();
     const $box = $(`<div style="text-align:left">
         <h3 style="margin-top:0">${escapeHtml(c.name || c.words || '이 소리')}</h3>
-        <div class="vc_hint vc_sub" style="margin-bottom:8px">${escapeHtml(bot.name)}에서 이 소리를 낼 캐릭터를 골라요. 아무도 안 고르면 누구에게나 써요.</div>
+        <div class="vc_hint vc_sub" style="margin-bottom:8px">${escapeHtml(bot.name)}에서 이 소리를 낼 캐릭터를 골라요. ${c.voice ? '고르지 않은 캐릭터는 자기 목소리로 직접 연기해요.' : '아무도 안 고르면 누구에게나 써요.'}</div>
         <label class="vc_check" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" class="vc_sfx_off_here"${c.offBy?.[bot.key] ? ' checked' : ''}><span>🚫 이 깡통에서는 이 소리를 안 써요 (다른 깡통에서는 그대로 써요)</span></label>
         <label class="vc_check" style="display:flex;gap:8px;align-items:center;margin:6px 0 10px"><input type="checkbox" class="vc_sfx_voice"${c.voice ? ' checked' : ''}><span>🗣️ 사람 목소리 소리예요 (숨소리 · 신음 등): 고른 캐릭터에게만 써요. 아무도 안 고르면 안 쓰고, 그 캐릭터 목소리가 직접 연기해요. 모든 깡통에 적용돼요</span></label>
         ${names.map(n => `<label class="vc_check" style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" value="${escapeHtml(n)}"${chosen.includes(n) ? ' checked' : ''}><span>🎭 ${escapeHtml(n)}</span></label>`).join('')}
