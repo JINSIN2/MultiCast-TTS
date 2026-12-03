@@ -206,17 +206,17 @@ function v4Tags() {
 
 /** The classifier's rule for a line's delivery tag. `key` is how the field is written in that output format. */
 // 🔞 on: how lines can sound in adult scenes (offered only then, and only for those scenes)
-const INTIMATE_DELIVERY = 'breathy, breathless, husky, trembling, moaning, panting, whimpering, gasping, purring';
+const INTIMATE_DELIVERY = 'breathy, breathless, husky, husky and low, sultry, needy, dazed, trembling, voice trembling, shaky, strained, moaning, soft moan, stifled moan, low groan, grunting, panting, heavy breathing, ragged breathing, shaky breath, sharp inhale, whimpering, gasping, purring';
 
 function tagRule(key, empty) {
     const intimate = getSettings().adultSfx;
     if (!v4Tags()) {
-        return `- ${key}: ONE short English delivery tag for voice acting, describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sarcastic, cold, flustered, excited, laughing, scoffing, sighing, groaning, yawning, whispering, angry, shouting, crying, pleading.${intimate ? ` In intimate scenes between adults only, also: ${INTIMATE_DELIVERY}.` : ''} ${empty}`;
+        return `- ${key}: ONE short English delivery tag for voice acting, describing HOW the line is said: e.g. soft, warm, calm, firm, serious, irritated, amused, teasing, hesitant, nervous, sad, wistful, tired, sleepy, groggy, deadpan, sarcastic, cold, flustered, excited, laughing, scoffing, sighing, groaning, yawning, whispering, angry, shouting, crying, pleading.${intimate ? ` In intimate scenes between adults only, also: ${INTIMATE_DELIVERY}.` : ''} ${empty}`;
     }
     return [
         `- ${key}: a short English delivery tag for voice acting, describing HOW the line is said. Usually ONE word for the feeling. Add a second part after a comma ONLY when the text clearly shows both a feeling and a manner of speaking, e.g. "anxious, whispering", "playful, softly", "bitter, slowly". Never put two feelings, or two parts that pull against each other, in one tag. ${empty}`,
-        '  feelings: soft, warm, calm, peaceful, content, firm, serious, irritated, frustrated, stressed, amused, teasing, playful, hesitant, nervous, anxious, vulnerable, threatened, sad, wistful, despairing, tired, bored, distant, sarcastic, cold, bitter, flustered, confused, curious, thoughtful, proud, excited, amazed, angry, scared, pleading',
-        '  manners: whispering, softly, quietly, hushed, barely audible, shouting, booming, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, groans, tsk, hums, yawns, exhales sharply, inhales deeply, gasps, clears throat, crying, sobbing, starts crying',
+        '  feelings: soft, warm, calm, peaceful, content, happy, delighted, cute, reassuring, sympathetic, firm, serious, deadpan, dismissive, irritated, annoyed, frustrated, stressed, amused, teasing, playful, mischievous, sheepish, hesitant, cautious, nervous, anxious, vulnerable, threatened, alarmed, panicking, desperate, sad, wistful, despairing, tired, sleepy, drowsy, groggy, bored, distant, sarcastic, cold, bitter, flustered, confused, surprised, impressed, curious, questioning, thoughtful, proud, excited, amazed, angry, appalled, scared, pleading',
+        '  manners: whispering, softly, quietly, hushed, barely audible, mumbling, shouting, booming, dramatically, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, laughs harder, cracking up, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, frustrated sigh, groans, tsk, hums, yawns, lip smack, swallows, gulps, sniffles, exhales sharply, inhales deeply, gasps, happy gasp, clears throat, crying, sobbing, starts crying',
         ...(intimate ? [`  intimate (only in intimate scenes between adults, where the narration shows desire, pleasure or tension): ${INTIMATE_DELIVERY}`] : []),
     ].join('\n');
 }
@@ -582,7 +582,7 @@ function knownCharactersList(userName) {
     return known;
 }
 
-const ADULT_SFX_RULE = '- Adult scenes (all characters adults): ALSO add sound entries for intimate sounds the narration describes — e.g. kissing, wet sounds, sucking, licking, thrusting, bed creaking, heavy breathing, rustling sheets. Use plain short English tags (kiss, wet squelch, slurp, thrusting, bed creak, panting). These may be soft; do not skip them.';
+const ADULT_SFX_RULE = '- Adult scenes (all characters adults): ALSO add sound entries for intimate sounds the narration describes — e.g. kissing, wet sounds, sucking, licking, thrusting, bed creaking, heavy breathing, rustling sheets. Use plain short English tags (kiss, wet squelch, slurp, thrusting, bed creak, panting). These may be soft; do not skip them. For a sound a character makes with their voice or breath, name it precisely and vary it as the scene builds instead of repeating one word: soft moan, stifled moan, moan, low groan, grunt, panting, heavy breathing, ragged breathing, shaky breath, sharp gasp, whimper.';
 function sfxLimit() {
     return getSettings().adultSfx ? 8 : 3;
 }
@@ -1714,24 +1714,39 @@ function pickVoice(line) {
 
 // Sounds a voice makes, written out so the voice has something to say along with the [tag] (the tag sets how it sounds).
 const SFX_VOCAL_TEXT = [
-    [/\b(?:pant|breath|breathless|huff|gasping for)/, 'hah... hah... hahh...'],
-    [/\b(?:moan|groan|grunt)/, 'mmh... nngh... ahh...'],
-    [/\b(?:whimper|whine|sob)/, 'nn... hnn... hah...'],
-    [/\bgasp/, 'hah—!'],
-    [/\bsigh/, 'haah...'],
-    [/\byawn/, 'haaah... mm...'],
-    [/\b(?:sniff|smell|inhal)/, 'hff... hmm...'],
-    [/\b(?:chuckl|laugh|giggl|snicker)/, 'heh... heh heh...'],
-    [/\b(?:scoff|snort)/, 'hmph.'],
-    [/\bhum(?:s|ming)?\b(?!\s+of)/, 'mm-mm... hmm...'], // a person humming, not "the hum of the fridge"
-    [/\b(?:swallow|gulp)/, 'ngh... *gulp*'],
+    [/\b(?:stifled|muffled|suppressed)\s+(?:moan|groan)/, ['mmf... mmh...', 'nnmh... hm...', 'mm— mmh...']],
+    [/\b(?:soft|quiet|small|little)\s+moan/, ['mmh... ahh...', 'ahh... mmn...', 'hnn... mmh...']],
+    [/\bmoan/, ['mmh... nngh... ahh...', 'ahh... ahh... mmh...', 'hnn... ahh... ahh...', 'nnh... ahh... mmh...']],
+    [/\bgroan/, ['nngh... hhh...', 'ugh... nngh...', 'hhngh... hhh...']],
+    [/\bgrunt/, ['hngh.', 'hff... ngh.', 'nngh—']],
+    [/\b(?:shaky|trembling|unsteady)\s+breath/, ['hh... hhah...', 'haa... hh... hah...']],
+    [/\b(?:ragged|heavy|hard|labou?red)\s+(?:breath|pant)/, ['hhah... hhah... hhh...', 'haa... haa... hff...', 'hhh... hah... hhah...']],
+    [/\b(?:sharp\s+inhale|inhales?\s+sharply)/, ['hhk—!', 'hh—!']],
+    [/\b(?:pant|breath|breathless|huff|gasping for)/, ['hah... hah... hahh...', 'hah... hah... hah...', 'haa... hah... hahh...']],
+    [/\b(?:whimper|whine)/, ['nn... hnn... hah...', 'hnn... nnh...', 'nnh... hah... hnn...']],
+    [/\bsob/, ['hic... hnn...', 'hh... hic... nnh...']],
+    [/\bgasp/, ['hah—!', 'ah—!', 'hah—! ...hah...']],
+    [/\bsigh/, ['haah...', 'hhh... haah...']],
+    [/\byawn/, ['haaah... mm...', 'hwaaah... mmh...']],
+    [/\b(?:sniff|smell|inhal)/, ['hff... hmm...', 'sff... hmm...']],
+    [/\bpurr/, ['mmmh...', 'mmh... mmm...']],
+    [/\b(?:chuckl|laugh|giggl|snicker)/, ['heh... heh heh...', 'hehe...', 'heh.']],
+    [/\b(?:scoff|snort)/, ['hmph.', 'hah.']],
+    [/\bhum(?:s|ming)?\b(?!\s+of)/, ['mm-mm... hmm...']], // a person humming, not "the hum of the fridge"
+    [/\b(?:swallow|gulp)/, ['ngh... *gulp*']],
 ];
+/**
+ * The sound written out, so the voice has something to say along with its [tag]. A few takes per sound;
+ * which one is fixed by the tag itself (so a saved voice is found again), and "x3" goes through them in turn.
+ */
 function sfxVocalText(fx) {
     const name = String(fx?.name ?? '').toLowerCase();
     const found = SFX_VOCAL_TEXT.find(([re]) => re.test(name));
     if (!found) return '';
+    const takes = found[1];
     const times = Math.max(1, Math.min(4, Number(fx?.count) || 1));
-    return Array(times).fill(found[1]).join(' ');
+    const first = parseInt(hashString(`${name}|${fx?.by ?? ''}`), 36) % takes.length || 0;
+    return Array.from({ length: times }, (_, k) => takes[(first + k) % takes.length]).join(' ');
 }
 
 /** Sound-effect lines only play when the option is on and the model understands [tags]. */
@@ -7789,20 +7804,30 @@ const DIRECT_TAGS = [
         ['excited', '신나서'], ['happy', '기쁘게'], ['playful', '장난스럽게'], ['amazed', '감탄하며'], ['proud', '뿌듯하게'], ['curious', '궁금해서'],
         ['thoughtful', '생각에 잠겨'], ['peaceful', '평온하게'], ['sad', '슬프게'], ['angry', '화나서'], ['annoyed', '짜증 나서'], ['frustrated', '답답해서'],
         ['bitter', '씁쓸하게'], ['sarcastic', '비꼬듯'], ['anxious', '불안하게'], ['scared', '겁먹어서'], ['surprised', '놀라서'], ['confused', '당황해서'],
-        ['tired', '지쳐서'], ['bored', '지루하게'],
+        ['tired', '지쳐서'], ['bored', '지루하게'], ['sleepy', '졸려서'], ['drowsy', '나른하게'], ['groggy', '잠이 덜 깨서'],
+        ['delighted', '반가워서'], ['reassuring', '안심시키듯'], ['sympathetic', '안쓰러워하며'], ['sheepish', '머쓱하게'], ['mischievous', '짓궂게'],
+        ['dismissive', '귀찮다는 듯'], ['alarmed', '깜짝 놀라'], ['panicking', '허둥지둥'], ['desperate', '절박하게'], ['impressed', '감탄해서'],
     ]],
     ['말하는 방식', [
         ['whispers', '속삭이며'], ['shouts', '소리치며'], ['softly', '부드럽게'], ['quietly', '조용히'], ['hushed', '숨죽여'],
-        ['barely audible', '들릴 듯 말 듯'], ['booming', '쩌렁쩌렁하게'], ['deadpan', '무표정하게'], ['dramatically', '극적으로'],
+        ['barely audible', '들릴 듯 말 듯'], ['mumbling', '웅얼웅얼'], ['booming', '쩌렁쩌렁하게'], ['deadpan', '무표정하게'], ['dramatically', '극적으로'],
     ]],
     ['속도 · 쉼', [
         ['slowly', '천천히'], ['rushed', '급하게'], ['drawn out', '늘어지게'], ['snappy', '딱딱 끊어서'], ['short pause', '짧게 쉼'], ['long pause', '길게 쉼'],
     ]],
     ['반응 소리', [
         ['laughs', '웃음'], ['chuckles', '낮게 웃음'], ['giggles', '킥킥'], ['scoffs', '코웃음'], ['tsk', '쯧 혀 차기'], ['sighs', '한숨'],
-        ['groans', '끙 앓는 소리'], ['yawns', '하품'], ['hums', '흥얼거림'], ['gasps', '헉'], ['clears throat', '헛기침'],
+        ['groans', '끙 앓는 소리'], ['yawns', '하품'], ['lip smack', '입맛 다심'], ['swallows', '침 삼킴'], ['gulps', '꿀꺽'], ['sniffles', '훌쩍'],
+        ['laughs harder', '더 크게 웃음'], ['cracking up', '빵 터짐'], ['frustrated sigh', '답답한 한숨'], ['happy gasp', '기뻐서 헉'], ['hums', '흥얼거림'], ['gasps', '헉'], ['clears throat', '헛기침'],
         ['exhales sharply', '숨을 훅 내쉼'], ['inhales deeply', '깊게 들이쉼'], ['crying', '울면서'], ['starts crying', '울기 시작'],
     ]],
+    ['🔞 친밀한 장면', [
+        ['breathy', '숨 섞인'], ['breathless', '숨이 차서'], ['husky', '허스키하게'], ['husky and low', '낮고 허스키하게'], ['sultry', '농염하게'],
+        ['needy', '애타게'], ['dazed', '몽롱하게'], ['voice trembling', '목소리 떨리며'], ['strained', '참으며'],
+        ['soft moan', '작은 신음'], ['stifled moan', '참는 신음'], ['moans', '신음'], ['low groan', '낮은 신음'], ['grunts', '끙'],
+        ['panting', '헐떡이며'], ['heavy breathing', '거친 숨'], ['ragged breathing', '흐트러진 숨'], ['shaky breath', '떨리는 숨'],
+        ['sharp inhale', '숨 들이켬'], ['whimpers', '낑낑'], ['purring', '가르랑'],
+    ], 'adult'],
     ['억양', [
         ['British accent', '영국'], ['American accent', '미국'], ['Australian accent', '호주'], ['Irish accent', '아일랜드'],
         ['French accent', '프랑스'], ['German accent', '독일'], ['Russian accent', '러시아'], ['strong French accent', '프랑스 · 강하게'],
@@ -8229,9 +8254,12 @@ function directInsertTag(tag) {
 
 function renderDirectTags() {
     const $box = $('#voice_cast_direct_tags');
-    if (!$box.length || $box.children().length) return;
-    for (const [group, tags] of DIRECT_TAGS) {
+    if (!$box.length) return;
+    // 🔞 tags only while '성인 장면 효과음' is on
+    if ($box.children().length) { $box.find('.vc_direct_tag_adult').toggle(!!getSettings().adultSfx); return; }
+    for (const [group, tags, kind] of DIRECT_TAGS) {
         const $g = $('<div class="vc_direct_tag_group"><div class="vc_direct_tag_title"></div><div class="vc_direct_tag_chips"></div></div>');
+        if (kind === 'adult') $g.addClass('vc_direct_tag_adult').toggle(!!getSettings().adultSfx);
         $g.find('.vc_direct_tag_title').text(group);
         for (const [tag, ko] of tags) {
             const $c = $('<div class="vc_btn vc_direct_tag" role="button" tabindex="0"><b></b><small></small></div>');
@@ -9296,7 +9324,7 @@ function bindSettingsUI() {
     $('#voice_cast_minimax_voices').val(s.minimaxVoices ?? '').on('input', function () { s.minimaxVoices = String(this.value); save(); reloadVoicesSoon(); });
     $('#voice_cast_sfx_generate').prop('checked', s.sfxGenerate !== false).on('change', function () { s.sfxGenerate = !!this.checked; save(); });
     bindCheck('#voice_cast_sfx_adult', 'adultSfx');
-    $('#voice_cast_sfx_adult').on('change', () => setTimeout(updateInlinePrompt, 0));
+    $('#voice_cast_sfx_adult').on('change', () => setTimeout(() => { updateInlinePrompt(); renderDirectTags(); }, 0));
     $('#voice_cast_sfx').prop('checked', !!s.sfxEnabled).on('change', function () { setSfx($(this).prop('checked')); });
     $('#voice_cast_load_voices').on('click', () => loadVoices(true).catch(() => {}));
     $('#voice_cast_check').on('click', checkConnection);
