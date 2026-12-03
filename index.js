@@ -70,6 +70,7 @@ const defaultSettings = Object.freeze({
     femaleVoiceId: '',
     unknownVoiceId: '',
     sfxEnabled: false,
+    skipHidden: false,       // messages hidden from the AI are still read; on → skipped like notices
     showClassifyTime: false, // a short note with how long each classification took
     playerSeen: false,      // ⏯ while idle plays the message filling the screen (off: goes on from the line heard last)
     player: true,           // bottom mini player (swipe up / tap the little handle)       
@@ -3713,7 +3714,7 @@ function togglePause() {
         if (resumeFromLast()) return;
         const chat = SillyTavern.getContext().chat ?? [];
         for (let j = chat.length - 1; j >= 0; j--) {
-            if (chat[j] && !chat[j].is_system && !chat[j].is_user) { playMessage(j); return; }
+            if (chat[j] && isVoiceableMessage(chat[j]) && !chat[j].is_user) { playMessage(j); return; }
         }
         return;
     }
@@ -4234,7 +4235,7 @@ function nextPlayableMessage(messageId) {
     const chat = SillyTavern.getContext().chat ?? [];
     for (let j = messageId + 1; j < chat.length; j++) {
         const m = chat[j];
-        if (m && !m.is_system && getMessageText(m)) return j;
+        if (m && isVoiceableMessage(m) && getMessageText(m)) return j;
     }
     return null;
 }
@@ -4255,7 +4256,7 @@ function hasSavedAudio(messageId) {
 function adjacentSavedMessage(messageId, dir) {
     const chat = SillyTavern.getContext().chat ?? [];
     for (let j = messageId + dir; j >= 0 && j < chat.length; j += dir) {
-        if (chat[j] && !chat[j].is_system && hasSavedAudio(j)) return j;
+        if (chat[j] && isVoiceableMessage(chat[j]) && hasSavedAudio(j)) return j;
     }
     return null;
 }
@@ -4609,7 +4610,11 @@ function isVoiceableMessage(message) {
     if (!message) return false;
     if (!message.is_system) return true;
     const type = String(message.extra?.type ?? '');
-    return type === 'comment' || type === 'narrator';
+    if (type === 'comment' || type === 'narrator') return true;
+    // a message hidden from the AI (👁 / /hide) is still a real line of the story → read it unless asked not to;
+    // SillyTavern's own notices (help, welcome…) always carry a type and stay silent
+    if (!type && String(message.mes ?? '').trim()) return !getSettings().skipHidden;
+    return false;
 }
 
 function decorateMessage(messageId) {
@@ -8812,6 +8817,8 @@ function settingsHtml() {
                     </select>
                 </div>
                 <div class="vc_hint">⏮ ⏭는 메시지 끝에서 누르면 이전/다음 메시지로 넘어가요. 이미 만든 음성이 있는 메시지로만 넘어가서 크레딧을 안 써요 (깡통 · 유저 메시지 모두).</div>
+                <label class="vc_check vc_sw"><input id="voice_cast_skip_hidden" type="checkbox" /><span>👁 숨긴 메시지는 건너뛰기</span></label>
+                <div class="vc_hint vc_sub">AI한테 안 보이게 숨긴 메시지도 기본으로 읽어요. 켜면 숨긴 메시지는 읽지도 분류하지도 않고 이어 듣기에서도 건너뛰어요.</div>
                 <label class="vc_check vc_sw"><input id="voice_cast_step" type="checkbox" /><span>한 줄씩 듣기</span></label>
                 <div class="vc_hint vc_sub">대사 하나 끝날 때마다 멈추고 ⏭를 기다려요 · 플레이어 '1' 버튼과 같아요</div>
                 <label class="vc_check vc_sw"><input id="voice_cast_listen_on" type="checkbox" /><span>🎯 특정 캐릭터만 듣기</span></label>
@@ -9409,6 +9416,7 @@ function bindSettingsUI() {
     syncPause();
     bindCheck('#voice_cast_continue', 'continuePlay');
     bindCheck('#voice_cast_step', 'stepMode');
+    bindCheck('#voice_cast_skip_hidden', 'skipHidden');
     $('#voice_cast_listen_on').on('change', function () {
         const st = listenState(true);
         if (!st) return;
