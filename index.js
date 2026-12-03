@@ -3039,12 +3039,14 @@ let currentHlName = HL_NAME;
 
 // 🎯 따라가기: the chat keeps the line being read in view
 let readingSpot = null;     // Range of the line being read (from the highlight)
+let readingMessageId = null; // its message (one-line playback such as ⏯ "go on" doesn't set playingMessageId)
 let followReading = false;
 let followScrolling = false; // our own scroll, so it isn't taken for the user's
 
 /** Scroll the chat to the line being read (or at least its message). */
 function jumpToReading() {
-    const mesEl = playingMessageId !== null ? document.querySelector(`#chat .mes[mesid="${playingMessageId}"]`) : null;
+    const mesId = playingMessageId ?? readingMessageId;
+    const mesEl = mesId !== null ? document.querySelector(`#chat .mes[mesid="${mesId}"]`) : null;
     const spot = readingSpot?.startContainer?.isConnected ? readingSpot : null;
     const el = spot ? (spot.startContainer.nodeType === 1 ? spot.startContainer : spot.startContainer.parentElement) : mesEl;
     if (!el) return false;
@@ -3462,6 +3464,7 @@ function highlightLine(messageId, text, line = null, from = 0) {
             currentHlName = highlightNameFor(line);
             CSS.highlights.set(currentHlName, new Highlight(...ranges));
             readingSpot = ranges[0];
+            readingMessageId = messageId;
             if (followReading) setTimeout(() => jumpToReading(), 0);
             return ranges[0].vcEnd ?? null;
         }
@@ -4998,10 +5001,10 @@ function buildPlayer() {
             updatePlayer();
         }
         else if (act === 'follow') {
-            if (followReading) { setFollowReading(false); return; }
-            if (playingMessageId === null) { toastr.info('지금 읽고 있는 줄이 없어요.', 'MultiCast TTS', { timeOut: 1500 }); return; }
+            if (followReading) { setFollowReading(false); toastr.info('🎯 따라가기 끔', 'MultiCast TTS', { timeOut: 1200 }); return; }
+            if (playingMessageId === null && !readingSpot) { toastr.info('지금 읽고 있는 줄이 없어요.', 'MultiCast TTS', { timeOut: 1500 }); return; }
             setFollowReading(true);
-            jumpToReading();
+            toastr.info(jumpToReading() ? '🎯 읽는 줄을 따라가요' : '🎯 읽는 줄을 화면에서 못 찾았어요', 'MultiCast TTS', { timeOut: 1200 });
         }
         else if (act === 'script') {
             const id = playingMessageId ?? mostVisibleMessageId();

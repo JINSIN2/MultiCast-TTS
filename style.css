@@ -2436,7 +2436,8 @@ body.salty .vc_ui {
 }
 
 /* 🎯 following the line being read */
-.vc_pbtn_follow.vc_on {
-    color: var(--vc-c);
-    box-shadow: inset 0 0 0 1.5px var(--vc-c);
+.vc_player .vc_pbtn.vc_pbtn_follow.vc_on {
+    color: var(--vc-c) !important;
+    opacity: 1 !important;
+    box-shadow: inset 0 0 0 1.5px var(--vc-c) !important;
 }
