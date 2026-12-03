@@ -400,7 +400,23 @@ function setStoredEntry(message, entry, { keepOld = false } = {}) {
     }
     root.variants ??= {};
     delete root.script; delete root.hash; delete root.textHash; delete root.edited;
+    if (entry && !entry.quoteHash) entry.quoteHash = quoteSig(getMessageText(message));
     root.variants[variantKey()] = entry;
+}
+
+/**
+ * The spoken part of a message: its quoted (and *starred*) pieces, letters and numbers only.
+ * Another extension that later fixes paragraphs, spacing or the narration leaves this the same,
+ * so the script made before still fits and the message isn't classified again.
+ */
+function quoteSig(text) {
+    const pieces = quoteSegments(text, { stars: true }).map(q => q.text.replace(/[^\p{L}\p{N}]/gu, ''));
+    return pieces.length ? hashString(pieces.join('|')) : '';
+}
+
+/** The message changed since its script was made, but not a word of what is spoken → the script still fits. */
+function scriptStillFits(entry, text) {
+    return !!entry?.quoteHash && !!text && entry.quoteHash === quoteSig(text);
 }
 
 /** 📚 The current scripts this message has in the other voice languages (read-only in the editor). */
@@ -1503,6 +1519,15 @@ async function getScriptInner(messageId, { force = false } = {}) {
     // 1인 모드 can't translate (that needs the AI), so it only applies when reading as written
     const solo = soloOn() && s.voiceLang !== 'translate';
     const soloKey = `${key}|solo`;
+    if (!force && Array.isArray(cached?.script) && cached.textHash && cached.textHash !== textHash && scriptStillFits(cached, text)) {
+        // only the narration or the spacing changed (e.g. another extension tidied the reply) → same script, no new 📚 version
+        cached.textHash = textHash;
+        if (!cached.edited) cached.hash = String(cached.hash ?? '').endsWith('|solo') ? soloKey : key;
+        await ctx.saveChat();
+        return cached.script;
+    }
+    // scripts made before 3.9.0 learn what was spoken in them the first time they're used
+    if (Array.isArray(cached?.script) && !cached.quoteHash && cached.textHash === textHash) cached.quoteHash = quoteSig(text);
     if (!force && Array.isArray(cached?.script)) {
         // A script the user edited is kept as long as the message text itself didn't change
         if (cached.edited && cached.textHash === textHash) return cached.script;
@@ -4478,7 +4503,7 @@ function hasScriptFor(message) {
     if (!Array.isArray(entry?.script) || !entry.script.length) return false;
     if (entry.textHash) {
         const text = getMessageText(message);
-        if (text && entry.textHash !== hashString(text)) return false; // message changed since → would be made again
+        if (text && entry.textHash !== hashString(text) && !scriptStillFits(entry, text)) return false; // message changed since → would be made again
     }
     return true;
 }
