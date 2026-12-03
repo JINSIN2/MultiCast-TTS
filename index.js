@@ -3665,6 +3665,8 @@ function setSfxPace(audio, rate) {
 }
 function playOverlay(url, line, fx = null) {
     const audio = new Audio(url);
+    const mySession = session;
+    audio.ontimeupdate = () => { if (mySession !== session) { audio.pause(); overlayAudios.delete(audio); } };
     const master = Number(getSettings().volume);
     audio.volume = Math.min(1, Math.max(0, (Number.isNaN(master) ? 1 : master) * castVolumeFor(line) * 0.85 * (fx?.gain ?? 1)));
     setSfxPace(audio, fx?.rate);
@@ -3818,6 +3820,7 @@ function stopPlayback(opts = null) {
         currentAudio.pause();
         currentAudio = null;
     }
+    silenceLineAudios();
     if (playingMessageId !== null) {
         setButtonState(playingMessageId, false);
         setStatus(playingMessageId, null);
@@ -3965,11 +3968,27 @@ function skipLine(delta) {
     finishCurrentLine();
 }
 
+// Every line clip that is playing. Only one may be heard at a time, and ⏹ silences all of them —
+// even one left over from a playback that was replaced while its voice was still being made.
+const lineAudios = new Set();
+function silenceLineAudios(except = null) {
+    for (const a of lineAudios) {
+        if (a === except) continue;
+        try { a.pause(); } catch { /* ignore */ }
+        lineAudios.delete(a);
+    }
+}
+
 function playUrl(url, mySession, line = null, gainMul = 1, sfxRate = 1) {
     return new Promise((resolve) => {
         if (mySession !== session) return resolve();
         finishCurrentLine = resolve;
         const audio = new Audio(url);
+        silenceLineAudios(); // never two lines at once
+        lineAudios.add(audio);
+        const end = () => { lineAudios.delete(audio); resolve(); };
+        // its playback was stopped or replaced → this clip goes quiet too
+        audio.ontimeupdate = () => { if (mySession !== session) { audio.pause(); end(); } };
         const master = Number(getSettings().volume);
         const vol = (Number.isNaN(master) ? 1 : Math.max(0, master)) * castVolumeFor(line) * (Number(gainMul) > 0 ? Number(gainMul) : 1);
         audio.volume = Math.min(1, vol);
@@ -3980,9 +3999,9 @@ function playUrl(url, mySession, line = null, gainMul = 1, sfxRate = 1) {
         setSfxPace(audio, sfxRate);
         if (vol > 1) boostAudio(audio, vol);
         currentAudio = audio;
-        audio.onended = () => resolve();
-        audio.onerror = () => { console.warn(LOG, 'audio error'); resolve(); };
-        audio.play().catch((e) => { console.warn(LOG, 'play blocked:', e); resolve(); });
+        audio.onended = end;
+        audio.onerror = () => { console.warn(LOG, 'audio error'); end(); };
+        audio.play().catch((e) => { console.warn(LOG, 'play blocked:', e); end(); });
     });
 }
 
