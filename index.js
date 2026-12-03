@@ -3635,6 +3635,21 @@ async function waitWhilePaused(mySession, generationToken = generationEpoch) {
 }
 
 /** ⏯ — pause/resume; when nothing is playing, plays the last message. */
+/**
+ * ⏯ going on after the line heard last: the rest of that message, to its end (whatever 이어 듣기 says —
+ * that only decides whether to carry on into the next message). After its last line, the message starts over.
+ * Which lines count follows the 이어 듣기 choice: only voices already made, or make the missing ones too.
+ */
+function resumeFromLast(onlyIn = null) {
+    if (!lastLine || (onlyIn !== null && lastLine.messageId !== onlyIn)) return false;
+    // '이미 만든 음성만' (the default) never makes new audio here — no surprise credits; '전부' makes what's missing
+    const make = getSettings().continueMode === 'all';
+    const next = findStepTarget(lastLine, 1, make);
+    if (next && next.messageId === lastLine.messageId) playMessage(next.messageId, { fromLine: next.index, savedOnly: !make });
+    else playMessage(lastLine.messageId, { savedOnly: !make });
+    return true;
+}
+
 /** The voiceable message taking up the biggest part of the chat view right now, or null. */
 function mostVisibleMessageId() {
     const box = document.getElementById('chat')?.getBoundingClientRect();
@@ -3661,7 +3676,7 @@ function togglePause() {
         // otherwise play it from the start (made now if it has no voices yet, the saved ones if it has).
         const seen = getSettings().playerSeen ? mostVisibleMessageId() : null;
         if (seen !== null) {
-            if (lastLine?.messageId === seen && stepLine(1, { quiet: true })) return;
+            if (resumeFromLast(seen)) return;
             // 📖 읽다가: a message not split into lines yet is only split (▶ per line); ⏯ again then reads it
             if (readMode() !== 'off' && !hasScriptFor(SillyTavern.getContext().chat?.[seen])) {
                 prepareMessage(seen);
@@ -3670,7 +3685,7 @@ function togglePause() {
             playMessage(seen);
             return;
         }
-        if (lastLine && stepLine(1, { quiet: true })) return;
+        if (resumeFromLast()) return;
         const chat = SillyTavern.getContext().chat ?? [];
         for (let j = chat.length - 1; j >= 0; j--) {
             if (chat[j] && !chat[j].is_system && !chat[j].is_user) { playMessage(j); return; }
@@ -4236,7 +4251,7 @@ function hopTo(target, opts) {
  * @param {object} [opts.savedOnly] play only lines whose audio is already saved (never classifies or generates)
  * @param {number|'last'} [opts.startAt] line to start from
  */
-async function playMessage(messageId, { force = false, script: givenScript = null, savedOnly = false, startAt = 0 } = {}) {
+async function playMessage(messageId, { force = false, script: givenScript = null, savedOnly = false, startAt = 0, fromLine = null } = {}) {
     const s = getSettings();
     if (!s.enabled) return;
     const generationAtStart = generationEpoch;
@@ -4268,6 +4283,11 @@ async function playMessage(messageId, { force = false, script: givenScript = nul
         if (generationAtStart !== generationEpoch) return;
         let lines = buildPlayableLines(script, { keepThoughts: !!givenScript });
         if (savedOnly) lines = lines.filter(l => keyHasAudio(l.src.audioKey) || l.voiceId === SFX_STOP_VOICE);
+        // ⏯ going on from a line heard before: only that line and the ones after it (nothing earlier is made or played)
+        if (fromLine !== null && script[fromLine]) {
+            const at = lines.findIndex(l => l.src === script[fromLine]);
+            if (at > 0) lines = lines.slice(at);
+        }
         if (!lines.length) {
             if (script.length && !s.maleVoiceId && !s.femaleVoiceId && !s.unknownVoiceId) {
                 toastr.warning('목소리가 설정되지 않았어요. 확장 설정에서 기본 목소리를 골라주세요.', 'MultiCast TTS');
