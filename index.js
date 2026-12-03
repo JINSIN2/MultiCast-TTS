@@ -3037,7 +3037,30 @@ const HL_NAME = 'voice-cast-current';
 
 let currentHlName = HL_NAME;
 
+// 🎯 따라가기: the chat keeps the line being read in view
+let readingSpot = null;     // Range of the line being read (from the highlight)
+let followReading = false;
+let followScrolling = false; // our own scroll, so it isn't taken for the user's
+
+/** Scroll the chat to the line being read (or at least its message). */
+function jumpToReading() {
+    const mesEl = playingMessageId !== null ? document.querySelector(`#chat .mes[mesid="${playingMessageId}"]`) : null;
+    const spot = readingSpot?.startContainer?.isConnected ? readingSpot : null;
+    const el = spot ? (spot.startContainer.nodeType === 1 ? spot.startContainer : spot.startContainer.parentElement) : mesEl;
+    if (!el) return false;
+    followScrolling = true;
+    el.scrollIntoView({ behavior: 'smooth', block: spot ? 'center' : 'start' });
+    setTimeout(() => { followScrolling = false; }, 900);
+    return true;
+}
+
+function setFollowReading(on) {
+    followReading = !!on;
+    $('.vc_player .vc_pbtn_follow').toggleClass('vc_on', followReading);
+}
+
 function clearHighlight() {
+    readingSpot = null;
     try {
         globalThis.CSS?.highlights?.delete(HL_NAME);
         if (currentHlName !== HL_NAME) globalThis.CSS?.highlights?.delete(currentHlName);
@@ -3438,6 +3461,8 @@ function highlightLine(messageId, text, line = null, from = 0) {
         if (ranges.length) {
             currentHlName = highlightNameFor(line);
             CSS.highlights.set(currentHlName, new Highlight(...ranges));
+            readingSpot = ranges[0];
+            if (followReading) setTimeout(() => jumpToReading(), 0);
             return ranges[0].vcEnd ?? null;
         }
     } catch (e) {
@@ -4946,6 +4971,7 @@ function buildPlayer() {
                     <div class="vc_pbtn" data-act="next" title="다음 대사"><i class="fa-solid fa-forward-step"></i></div>
                     <div class="vc_pbtn" data-act="stop" title="정지"><i class="fa-solid fa-stop"></i></div>
                     <div class="vc_pbtn vc_pbtn_step" data-act="step" title="한 줄씩 듣기 (⏭ 누를 때마다 한 대사)">1</div>
+                    <div class="vc_pbtn vc_pbtn_follow" data-act="follow" title="지금 읽는 줄로 이동하고 계속 따라가기 (다시 누르거나 채팅을 직접 스크롤하면 꺼져요)"><i class="fa-solid fa-crosshairs"></i></div>
                     <div class="vc_pbtn" data-act="script" title="대본 편집 (재생 중인 메시지, 아니면 화면에 제일 크게 보이는 메시지)"><i class="fa-solid fa-scroll"></i></div>
                 </div>
             </div>
@@ -4956,6 +4982,8 @@ function buildPlayer() {
     placePlayer();
 
     $p.on('click', '.vc_player_handle', () => setPlayerOpen(!playerOpen));
+    // the user scrolls the chat themselves → stop following
+    $(document).on('wheel touchmove', '#chat', () => { if (followReading && !followScrolling) setFollowReading(false); });
     // pointerdown instead of click → reacts the moment the finger touches
     $p.on('pointerdown', '.vc_pbtn', function (e) {
         e.preventDefault();
@@ -4968,6 +4996,12 @@ function buildPlayer() {
             $('#voice_cast_step').prop('checked', getSettings().stepMode);
             toastr.info(getSettings().stepMode ? '한 줄씩 듣기: ⏭ 누를 때마다 한 대사씩' : '한 줄씩 듣기 끔', 'MultiCast TTS', { timeOut: 1500 });
             updatePlayer();
+        }
+        else if (act === 'follow') {
+            if (followReading) { setFollowReading(false); return; }
+            if (playingMessageId === null) { toastr.info('지금 읽고 있는 줄이 없어요.', 'MultiCast TTS', { timeOut: 1500 }); return; }
+            setFollowReading(true);
+            jumpToReading();
         }
         else if (act === 'script') {
             const id = playingMessageId ?? mostVisibleMessageId();
