@@ -3040,6 +3040,7 @@ let currentHlName = HL_NAME;
 // 🎯 따라가기: the chat keeps the line being read in view
 let readingSpot = null;     // Range of the line being read (from the highlight)
 let readingMessageId = null; // its message (one-line playback such as ⏯ "go on" doesn't set playingMessageId)
+let readingRanges = [];     // all pieces of that line
 let followReading = false;
 let followScrolling = false; // our own scroll, so it isn't taken for the user's
 
@@ -3059,22 +3060,48 @@ function chatScroller(from) {
 function jumpToReading() {
     const mesId = playingMessageId ?? readingMessageId;
     const mesEl = mesId !== null ? document.querySelector(`#chat .mes[mesid="${mesId}"]`) : null;
-    const spot = readingSpot?.startContainer?.isConnected ? readingSpot : null;
-    let rect = null;
-    try { rect = spot?.getBoundingClientRect(); } catch { rect = null; }
-    if (!rect || (!rect.width && !rect.height)) { rect = mesEl?.getBoundingClientRect() ?? null; if (rect) rect = { top: rect.top, height: 0, start: true }; }
-    if (!rect) return false;
     const box = chatScroller(mesEl ?? document.getElementById('chat'));
     if (!box) return false;
-    const view = box === document.scrollingElement ? { top: 0, height: window.innerHeight } : box.getBoundingClientRect();
-    const target = rect.start
-        ? box.scrollTop + (rect.top - view.top) - 8
-        : box.scrollTop + (rect.top - view.top) - (view.height / 2) + (rect.height / 2);
+    const viewOf = () => (box === document.scrollingElement ? { top: 0, height: window.innerHeight } : box.getBoundingClientRect());
+    // where the line is now: the whole highlighted line (all its pieces), or the message top as a fallback
+    const spotRect = () => {
+        const spot = readingSpot?.startContainer?.isConnected ? readingSpot : null;
+        if (!spot) return null;
+        let top = Infinity, bottom = -Infinity;
+        try {
+            for (const r of readingRanges.length ? readingRanges : [spot]) {
+                const b = r.getBoundingClientRect();
+                if (!b.width && !b.height) continue;
+                top = Math.min(top, b.top);
+                bottom = Math.max(bottom, b.bottom);
+            }
+        } catch { return null; }
+        return top < Infinity ? { top, height: bottom - top } : null;
+    };
+    const targetFor = () => {
+        const view = viewOf();
+        const r = spotRect();
+        if (!r) {
+            const m = mesEl?.getBoundingClientRect();
+            return m ? box.scrollTop + (m.top - view.top) - 8 : null;
+        }
+        // a short line sits in the middle; a long one starts a little below the top so all of it can be read
+        const lead = r.height < view.height * 0.5 ? (view.height - r.height) / 2 : Math.min(view.height * 0.15, 60);
+        return box.scrollTop + (r.top - view.top) - lead;
+    };
+    const target = targetFor();
+    if (target === null) return false;
     followScrolling = true;
     // a long way off → jump at once (a smooth scroll over a long chat crawls and gets cut off); close by → glide
-    const far = Math.abs(target - box.scrollTop) > view.height * 1.5;
+    const far = Math.abs(target - box.scrollTop) > viewOf().height * 1.5;
     box.scrollTo({ top: Math.max(0, target), behavior: far ? 'auto' : 'smooth' });
-    setTimeout(() => { followScrolling = false; }, 900);
+    // the page may still shift a little (▶ buttons appearing, pictures loading) → check once more and fix it
+    clearTimeout(jumpToReading.settle);
+    jumpToReading.settle = setTimeout(() => {
+        const again = targetFor();
+        if (again !== null && Math.abs(again - box.scrollTop) > 24) box.scrollTo({ top: Math.max(0, again), behavior: 'auto' });
+        setTimeout(() => { followScrolling = false; }, 150);
+    }, far ? 350 : 700);
     return true;
 }
 
@@ -3085,6 +3112,7 @@ function setFollowReading(on) {
 
 function clearHighlight() {
     readingSpot = null;
+    readingRanges = [];
     try {
         globalThis.CSS?.highlights?.delete(HL_NAME);
         if (currentHlName !== HL_NAME) globalThis.CSS?.highlights?.delete(currentHlName);
@@ -3486,6 +3514,7 @@ function highlightLine(messageId, text, line = null, from = 0) {
             currentHlName = highlightNameFor(line);
             CSS.highlights.set(currentHlName, new Highlight(...ranges));
             readingSpot = ranges[0];
+            readingRanges = ranges;
             readingMessageId = messageId;
             if (followReading) setTimeout(() => jumpToReading(), 0);
             return ranges[0].vcEnd ?? null;
