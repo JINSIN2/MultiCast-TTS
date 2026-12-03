@@ -3043,15 +3043,37 @@ let readingMessageId = null; // its message (one-line playback such as ⏯ "go o
 let followReading = false;
 let followScrolling = false; // our own scroll, so it isn't taken for the user's
 
-/** Scroll the chat to the line being read (or at least its message). */
+/** The element that actually scrolls the chat (#chat itself, or a wrapper a theme put around it). */
+function chatScroller(from) {
+    for (let el = from; el && el !== document.body; el = el.parentElement) {
+        const oy = getComputedStyle(el).overflowY;
+        if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && el.scrollHeight > el.clientHeight + 4) return el;
+    }
+    return document.scrollingElement;
+}
+
+/**
+ * Scroll the chat to the line being read (or at least its message).
+ * Measures the highlighted text itself, so it works even where a theme turns the quote into a box-less element.
+ */
 function jumpToReading() {
     const mesId = playingMessageId ?? readingMessageId;
     const mesEl = mesId !== null ? document.querySelector(`#chat .mes[mesid="${mesId}"]`) : null;
     const spot = readingSpot?.startContainer?.isConnected ? readingSpot : null;
-    const el = spot ? (spot.startContainer.nodeType === 1 ? spot.startContainer : spot.startContainer.parentElement) : mesEl;
-    if (!el) return false;
+    let rect = null;
+    try { rect = spot?.getBoundingClientRect(); } catch { rect = null; }
+    if (!rect || (!rect.width && !rect.height)) { rect = mesEl?.getBoundingClientRect() ?? null; if (rect) rect = { top: rect.top, height: 0, start: true }; }
+    if (!rect) return false;
+    const box = chatScroller(mesEl ?? document.getElementById('chat'));
+    if (!box) return false;
+    const view = box === document.scrollingElement ? { top: 0, height: window.innerHeight } : box.getBoundingClientRect();
+    const target = rect.start
+        ? box.scrollTop + (rect.top - view.top) - 8
+        : box.scrollTop + (rect.top - view.top) - (view.height / 2) + (rect.height / 2);
     followScrolling = true;
-    el.scrollIntoView({ behavior: 'smooth', block: spot ? 'center' : 'start' });
+    // a long way off → jump at once (a smooth scroll over a long chat crawls and gets cut off); close by → glide
+    const far = Math.abs(target - box.scrollTop) > view.height * 1.5;
+    box.scrollTo({ top: Math.max(0, target), behavior: far ? 'auto' : 'smooth' });
     setTimeout(() => { followScrolling = false; }, 900);
     return true;
 }
