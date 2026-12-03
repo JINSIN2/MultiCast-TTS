@@ -77,6 +77,7 @@ const defaultSettings = Object.freeze({
     // other voice services (through SillyTavern's own server routes; keys stay in its secret store)
     geminiOn: false,
     geminiModel: 'gemini-3.8-flash-tts',
+    geminiApi: 'makersuite',  // 'makersuite' (Google AI Studio key) or 'vertexai' (the Vertex AI setup of SillyTavern's chat connection)
     minimaxOn: false,
     minimaxModel: 'speech-02-hd',
     minimaxHost: 'https://api.minimax.io',
@@ -2886,7 +2887,7 @@ async function synthesizeOther(provider, text, voiceId) {
         method: 'POST',
         headers: getRequestHeaders(),
         body: JSON.stringify(gemini
-            ? { text, voice: voiceId.slice(GEMINI_PREFIX.length), model: String(s.geminiModel).trim(), api: 'makersuite' }
+            ? { text, voice: voiceId.slice(GEMINI_PREFIX.length), model: String(s.geminiModel).trim(), ...geminiRoute() }
             : { text, voiceId: voiceId.slice(MINIMAX_PREFIX.length), model: String(s.minimaxModel).trim(), apiHost: String(s.minimaxHost).trim() || 'https://api.minimax.io', format: 'mp3' }),
     });
     if (!response.ok) {
@@ -2901,6 +2902,15 @@ async function synthesizeOther(provider, text, voiceId) {
     const blob = await response.blob();
     if (!blob.size) throw new Error(`${PROVIDER_LABEL[provider]}가 빈 음성을 돌려줬어요.`);
     return blob;
+}
+
+/** Which Google key the server uses. Vertex takes its sign-in mode, region and project from SillyTavern's own Vertex AI settings. */
+function geminiRoute() {
+    if (getSettings().geminiApi !== 'vertexai') return { api: 'makersuite' };
+    const cc = SillyTavern.getContext().chatCompletionSettings ?? {};
+    const out = { api: 'vertexai', vertexai_auth_mode: cc.vertexai_auth_mode || 'express', vertexai_region: cc.vertexai_region || 'us-central1' };
+    if (cc.vertexai_express_project_id) out.vertexai_express_project_id = cc.vertexai_express_project_id;
+    return out;
 }
 
 async function fetchGeminiVoices() {
@@ -6093,6 +6103,7 @@ function renderVoiceSelects() {
     const keep = $('#voice_cast_preview_voice').val();
     $('#voice_cast_preview_voice').html(voiceOptionsHtml(keep || '').replace('<option value="">(없음)</option>', '<option value="">목소리를 골라 샘플 듣기</option>'));
     songFillVoices();
+    directFillVoices();
     renderCastList();
 }
 
@@ -7873,6 +7884,15 @@ function directRows() {
 }
 
 /** Characters from the cast first (their voice, accent and volume apply), then every voice. */
+/** Voices load after the studio is drawn → refresh its pickers (Gemini / MiniMax voices too), keeping each choice. */
+function directFillVoices() {
+    document.querySelectorAll('#voice_cast_direct_list .vc_direct_who').forEach(sel => {
+        const keep = sel.value;
+        sel.innerHTML = directWhoOptions(keep);
+        sel.value = keep;
+    });
+}
+
 function directWhoOptions(selected) {
     const userName = SillyTavern.getContext().name1;
     const names = [];
@@ -8554,9 +8574,16 @@ function settingsHtml() {
                 <div class="vc_hint">일레븐랩스 대신, 또는 같이 쓸 수 있어요. 켜고 목소리 목록을 불러오면 캐스트의 목소리 칸에 같이 나와요. 캐릭터마다 다른 서비스를 섞어도 돼요. 효과음을 만드는 건 일레븐랩스 목소리로만 돼요.</div>
                 <label class="vc_check vc_sw"><input id="voice_cast_gemini_on" type="checkbox" /><span>Google Gemini TTS 쓰기</span></label>
                 <div id="voice_cast_gemini_block" style="display:none">
+                    <label for="voice_cast_gemini_api">어떤 키로 쓸까요</label>
+                    <select id="voice_cast_gemini_api" class="vc_field">
+                        <option value="makersuite">Google AI Studio 키</option>
+                        <option value="vertexai">Vertex AI (실리태번 채팅 연결의 Vertex 설정 그대로)</option>
+                    </select>
                     <div class="vc_row">
-                        <div class="vc_btn manage-api-keys" data-key="api_key_makersuite" title="실리태번 비밀 저장소의 Google AI Studio 키 (채팅용 키와 같이 써요)"><i class="fa-solid fa-key"></i><span>Google AI Studio 키 설정</span></div>
+                        <div class="vc_btn manage-api-keys vc_gemini_key_ais" data-key="api_key_makersuite" title="실리태번 비밀 저장소의 Google AI Studio 키 (채팅용 키와 같이 써요)"><i class="fa-solid fa-key"></i><span>Google AI Studio 키 설정</span></div>
+                        <div class="vc_btn manage-api-keys vc_gemini_key_vtx" data-key="api_key_vertexai" title="실리태번 비밀 저장소의 Vertex AI 키 (Express 모드용)"><i class="fa-solid fa-key"></i><span>Vertex AI 키 설정</span></div>
                     </div>
+                    <div class="vc_hint vc_sub vc_gemini_vtx_hint">Vertex는 실리태번 API 연결(채팅 완성 → Google Vertex AI)에 적어둔 인증 방식·지역·프로젝트를 그대로 써요. 서비스 계정 방식이면 거기서 넣은 JSON을 써요. 지역에 따라 TTS 모델이 없을 수 있어서, 안 되면 지역을 global이나 us-central1로 바꿔 보세요.</div>
                     <label for="voice_cast_gemini_model">Gemini 모델 이름</label>
                     <input id="voice_cast_gemini_model" type="text" class="vc_field" list="voice_cast_gemini_models" placeholder="gemini-3.8-flash-tts" spellcheck="false" autocapitalize="off" autocomplete="off" />
                     <datalist id="voice_cast_gemini_models"><option value="gemini-3.8-flash-tts"></option><option value="gemini-3.8-flash-lite-tts"></option></datalist>
@@ -9343,6 +9370,13 @@ function bindSettingsUI() {
             reloadVoicesSoon();
         });
     }
+    const geminiApiUi = () => {
+        const vtx = s.geminiApi === 'vertexai';
+        $('.vc_gemini_key_ais').toggle(!vtx);
+        $('.vc_gemini_key_vtx, .vc_gemini_vtx_hint').toggle(vtx);
+    };
+    $('#voice_cast_gemini_api').val(s.geminiApi === 'vertexai' ? 'vertexai' : 'makersuite').on('change', function () { s.geminiApi = this.value; save(); geminiApiUi(); });
+    geminiApiUi();
     $('#voice_cast_gemini_model').val(s.geminiModel ?? '').on('input', function () { s.geminiModel = String(this.value).trim() || defaultSettings.geminiModel; save(); });
     $('#voice_cast_minimax_model').val(s.minimaxModel ?? '').on('input', function () { s.minimaxModel = String(this.value).trim() || defaultSettings.minimaxModel; save(); });
     $('#voice_cast_minimax_host').val(s.minimaxHost ?? defaultSettings.minimaxHost).on('change', function () { s.minimaxHost = String(this.value); save(); });
