@@ -70,6 +70,7 @@ const defaultSettings = Object.freeze({
     femaleVoiceId: '',
     unknownVoiceId: '',
     sfxEnabled: false,
+    showClassifyTime: false, // a short note with how long each classification took
     playerSeen: false,      // ⏯ while idle plays the message filling the screen (off: goes on from the line heard last)
     player: true,           // bottom mini player (swipe up / tap the little handle)       
     sfxVoiceId: '',
@@ -935,17 +936,30 @@ async function classifierRequest(s, ctx, system, user) {
     return parseClassifierOutput(await classifierRaw(s, ctx, system, user));
 }
 
+const CLASSIFIER_LIGHT = { reasoning_effort: 'min', temperature: 0.2 };
+let classifierLightOk = true;
+
 async function classifierRaw(s, ctx, system, user) {
     let raw;
     if (s.profileId) {
-        const result = await ctx.ConnectionManagerRequestService.sendRequest(
-            s.profileId,
-            [
-                { role: 'system', content: system },
-                { role: 'user', content: user },
-            ],
-            Number(s.maxTokens) || 4096,
-        );
+        const messages = [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+        ];
+        const maxTokens = Number(s.maxTokens) || 4096;
+        // labelling lines needs no long thinking and no creativity: the profile's role-play preset stays as it is,
+        // only this request goes out with the least thinking and a low temperature (much faster, steadier format)
+        let result;
+        if (classifierLightOk) {
+            try {
+                result = await ctx.ConnectionManagerRequestService.sendRequest(s.profileId, messages, maxTokens, undefined, CLASSIFIER_LIGHT);
+            } catch (e) {
+                // the API didn't take these settings → back to the profile as it is, from now on
+                console.warn(LOG, 'light classify request refused, using the profile as it is', e);
+                classifierLightOk = false;
+            }
+        }
+        if (result === undefined) result = await ctx.ConnectionManagerRequestService.sendRequest(s.profileId, messages, maxTokens);
         raw = typeof result === 'string' ? result : result?.content;
     } else {
         raw = await ctx.generateRaw({
@@ -1555,6 +1569,8 @@ async function getScriptInner(messageId, { force = false } = {}) {
 
     let script = null;
     let fromTags = false;
+    let retried = false;
+    const classifyStart = performance.now();
     // 기다림 없이 바로 듣기: the model already said who speaks — no classifier call at all
     if (s.inlineTags && !message.is_user && s.voiceLang !== 'translate' && inlineTagsActive()) {
         const hasTags = /<(?:v|sfx)\b/i.test(String(message.mes ?? ''));
@@ -1576,12 +1592,21 @@ async function getScriptInner(messageId, { force = false } = {}) {
             try {
                 script = await runFastClassifier(text, segs, prevText, userNameFor(messageId));
             } catch (e) {
-                console.warn(LOG, 'fast classify failed, using the full classifier', e, e?.raw);
+                // the connection itself failed → trying again the long way would only fail slower; say why now
+                if (!(e instanceof ClassifierError) && !/시간 초과/.test(String(e?.message))) throw e;
+                console.warn(LOG, 'fast classify answer unusable, using the full classifier', e, e?.raw);
+                setStatus(messageId, '<i class="fa-solid fa-spinner fa-spin"></i> 빠른 분류 답이 이상해서 다시 분류 중…');
+                retried = true;
                 script = null;
             }
         }
     }
     script ??= await runClassifier(text, prevText, userNameFor(messageId));
+    if (!fromTags) {
+        const sec = ((performance.now() - classifyStart) / 1000).toFixed(1);
+        console.info(LOG, `classified message ${messageId} in ${sec}s${retried ? ' (retried)' : ''}`);
+        if (getSettings().showClassifyTime) toastr.info(`대사 분류 ${sec}초${retried ? ' (한 번 다시 함)' : ''}`, 'MultiCast TTS', { timeOut: 2000 });
+    }
 
     // the message was edited (or re-classified) → lines that didn't change keep the voice already made for them
     // (also from older 📚 versions and the other swipes of this message, so swiping back and forth costs nothing)
@@ -9176,6 +9201,8 @@ function settingsHtml() {
                     <label for="voice_cast_max_tokens">최대 응답 토큰</label>
                     <input id="voice_cast_max_tokens" type="number" class="vc_field" min="256" max="16000" step="128" style="width:90px" />
                 </div>
+                <label class="vc_check vc_sw"><input id="voice_cast_show_classify_time" type="checkbox" /><span>⏱️ 분류 걸린 시간 보기</span></label>
+                <div class="vc_hint vc_sub">대사 분류가 끝날 때마다 몇 초 걸렸는지 잠깐 알려줘요. 느릴 때 원인을 찾는 용도예요.</div>
                 <div class="vc_row">
                     <label for="voice_cast_context_chars">이전 메시지 참고 길이 (글자, 0=안 씀)</label>
                     <input id="voice_cast_context_chars" type="number" class="vc_field" min="0" max="10000" step="100" style="width:90px" />
@@ -9340,6 +9367,7 @@ function bindSettingsUI() {
     bindCheck('#voice_cast_highlight', 'highlight');
     bindNumber('#voice_cast_translation_wait', 'translationWaitSec');
     bindNumber('#voice_cast_max_tokens', 'maxTokens');
+    bindCheck('#voice_cast_show_classify_time', 'showClassifyTime');
     bindNumber('#voice_cast_context_chars', 'contextChars');
     bindCheck('#voice_cast_fast', 'fastClassify');
     bindCheck('#voice_cast_inline', 'inlineTags');
