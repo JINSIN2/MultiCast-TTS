@@ -48,7 +48,7 @@ const defaultSettings = Object.freeze({
     continuePlay: false,     // after a message, go on to the next one
     continueMode: 'saved',
     stepMode: false,
-    listenOnly: {},          // per bot: { on: bool, keys: [...], known: [...], others: bool } — 특정 캐릭터만 듣기
+    listenOnly: {},          // per bot: { on: bool, keys: [...], known: [...], others: bool, dropped: [...] } — 특정 캐릭터만 듣기
     rate: 1,                 // playback speed (no credits — applies to saved audio too)
     panelTab: 'start',       // settings window: the tab that was open last
     openGroups: ['start', 'cast'],         // one line per ⏭ press (waits after each line)   // 'saved' (only messages that already have audio — no credits) | 'all'
@@ -3579,6 +3579,7 @@ function speakerKey(speaker) {
 function listenCandidates() {
     const ctx = SillyTavern.getContext();
     const out = new Map(); // key → label
+    const extras = new Set(); // keys found only in this chat (not in a cast) — these can be taken off the list
     out.set('__user__', `나 (${userNameFor((ctx.chat?.length ?? 1) - 1) || '내 캐릭터'})`);
     for (const e of allCastEntries()) {
         const first = String(e.names ?? '').split(',')[0]?.trim();
@@ -3592,10 +3593,11 @@ function listenCandidates() {
             for (const line of entry?.script ?? []) {
                 if (!line?.speaker || line.type === 'sfx') continue;
                 const k = speakerKey(line.speaker);
-                if (k && !out.has(k)) out.set(k, line.speaker);
+                if (k && !out.has(k)) { out.set(k, line.speaker); extras.add(k); }
             }
         }
     }
+    out.extras = extras;
     return out;
 }
 
@@ -3605,6 +3607,7 @@ function listenAllows(line) {
     const st = listenState();
     if (!st?.on) return true;
     const k = speakerKey(line?.speaker);
+    if (st.dropped?.includes(k)) return !!st.others; // taken off the list → counts as a side character
     if (st.keys.includes(k)) return true;
     if (st.known.includes(k)) return false;
     return !!st.others; // someone new (side characters etc.)
@@ -3623,13 +3626,29 @@ function renderListenList() {
     $('#voice_cast_listen_on').prop('disabled', false);
     if (!st?.on) { $box.hide().empty(); return; }
     const cands = listenCandidates();
+    st.dropped ??= [];
     // anyone newly found since last time starts checked
     for (const k of cands.keys()) {
+        if (st.dropped.includes(k)) continue;
         if (!st.known.includes(k)) { st.known.push(k); st.keys.push(k); }
     }
+    const drop = (keys) => {
+        for (const k of keys) {
+            if (!st.dropped.includes(k)) st.dropped.push(k);
+            st.keys = st.keys.filter(x => x !== k);
+            st.known = st.known.filter(x => x !== k);
+        }
+        save();
+        renderListenList();
+        refreshLineButtons({ rebuild: true });
+    };
     $box.empty().show();
+    const shownExtras = [];
     for (const [k, label] of cands) {
-        const $l = $(`<label class="vc_check"><input type="checkbox" /><span></span></label>`);
+        if (st.dropped.includes(k)) continue;
+        const extra = cands.extras.has(k);
+        if (extra) shownExtras.push(k);
+        const $l = $(`<label class="vc_check vc_listen_item"><input type="checkbox" /><span></span></label>`);
         $l.find('span').text(label);
         $l.find('input').prop('checked', st.keys.includes(k)).on('change', function () {
             st.keys = st.keys.filter(x => x !== k);
@@ -3637,7 +3656,23 @@ function renderListenList() {
             save();
             refreshLineButtons({ rebuild: true });
         });
+        // someone found only in this chat (no cast row) can be taken off the list → then 모브·단역 below decides
+        if (extra) {
+            $('<i class="fa-solid fa-xmark vc_listen_drop" title="목록에서 빼기 (아래 \'그 외 모브·단역\'으로 묶여요)"></i>')
+                .on('click', (e) => { e.preventDefault(); e.stopPropagation(); drop([k]); })
+                .appendTo($l);
+        }
         $box.append($l);
+    }
+    if (shownExtras.length >= 2) {
+        $(`<a href="#" class="vc_listen_drop_all">캐스트에 없는 사람 ${shownExtras.length}명 목록에서 모두 빼기</a>`)
+            .on('click', (e) => { e.preventDefault(); drop(shownExtras); })
+            .appendTo($box);
+    }
+    if (st.dropped.length) {
+        $(`<a href="#" class="vc_listen_restore">뺀 사람 ${st.dropped.length}명 다시 보이기</a>`)
+            .on('click', (e) => { e.preventDefault(); st.dropped = []; save(); renderListenList(); refreshLineButtons({ rebuild: true }); })
+            .appendTo($box);
     }
     const $o = $(`<label class="vc_check vc_listen_others"><input type="checkbox" /><span>그 외 새로 나오는 사람 (모브·단역)</span></label>`);
     $o.find('input').prop('checked', !!st.others).on('change', function () {
