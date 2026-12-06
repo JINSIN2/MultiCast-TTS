@@ -2462,3 +2462,34 @@ body.salty .vc_ui {
     opacity: 0.75;
     margin-top: 4px;
 }
+
+/* ---- Fish Audio: public voice search results ---- */
+#voice_cast_settings .vc_fish_results {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 4px 0 8px;
+    max-height: 240px;
+    overflow-y: auto;
+    font-size: 0.9em;
+}
+#voice_cast_settings .vc_fish_result {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+#voice_cast_settings .vc_fish_result_name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+#voice_cast_settings .vc_fish_result_play {
+    cursor: pointer;
+    padding: 4px 6px;
+    opacity: 0.7;
+}
+#voice_cast_settings .vc_fish_result_play:hover {
+    opacity: 1;
+}

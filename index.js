@@ -80,6 +80,11 @@ const defaultSettings = Object.freeze({
     geminiOn: false,
     geminiModel: 'gemini-3.8-flash-tts',
     geminiApi: 'makersuite',  // 'makersuite' (Google AI Studio key) or 'vertexai' (the Vertex AI setup of SillyTavern's chat connection)
+    sentenceTags: false,     // long lines: the delivery may change from one sentence to the next (cues inside the line)
+    fishOn: false,           // Fish Audio voices (through the MultiCast Sound plugin, key kept on the server)
+    fishModel: 'drama-3',
+    fishLatency: 'normal',   // normal = best quality | balanced | low
+    fishVoices: '',          // extra voice ids from Fish's public library, "name=id" per line
     minimaxOn: false,
     minimaxModel: 'speech-02-hd',
     minimaxHost: 'https://api.minimax.io',
@@ -219,7 +224,7 @@ function tagRule(key, empty) {
     return [
         `- ${key}: a short English delivery tag for voice acting, describing HOW the line is said. Usually ONE word for the feeling. Add a second part after a comma ONLY when the text clearly shows both a feeling and a manner of speaking, e.g. "anxious, whispering", "playful, softly", "bitter, slowly". Never put two feelings, or two parts that pull against each other, in one tag. ${empty}`,
         '  feelings: soft, warm, calm, peaceful, content, happy, delighted, cute, reassuring, sympathetic, firm, serious, deadpan, dismissive, irritated, annoyed, frustrated, stressed, amused, teasing, playful, mischievous, sheepish, hesitant, cautious, nervous, anxious, vulnerable, threatened, alarmed, panicking, desperate, sad, wistful, despairing, tired, sleepy, drowsy, groggy, bored, distant, sarcastic, cold, bitter, flustered, confused, surprised, impressed, curious, questioning, thoughtful, proud, excited, amazed, angry, appalled, scared, pleading',
-        '  manners: whispering, softly, quietly, hushed, barely audible, mumbling, shouting, booming, dramatically, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, laughs harder, cracking up, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, frustrated sigh, groans, tsk, hums, yawns, lip smack, swallows, gulps, sniffles, exhales sharply, inhales deeply, gasps, happy gasp, clears throat, crying, sobbing, starts crying',
+        '  manners: whispering, softly, quietly, hushed, barely audible, mumbling, shouting, booming, dramatically, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, laughs harder, cracking up, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, frustrated sigh, groans, tsk, hums, yawns, coughs, lip smack, swallows, gulps, sniffles, exhales sharply, inhales deeply, gasps, happy gasp, clears throat, crying, sobbing, starts crying',
         ...(intimate ? [`  intimate (only in intimate scenes between adults, where the narration shows desire, pleasure or tension): ${INTIMATE_DELIVERY}`] : []),
     ].join('\n');
 }
@@ -1039,11 +1044,24 @@ function soloScript(message, messageId, text) {
 }
 
 /** 빠른 분류: the message with ⟦n⟧ before every quote; the AI answers one short line per number. */
+const BEAT_LETTERS = 'bcdefg';
+
 function buildFastPrompt(text, segs, prevText, userName) {
     const s = getSettings();
     const known = knownCharactersList(userName);
     let marked = String(text);
+    const beatsOn = sentenceTagsOn();
+    let anyBeats = false;
     for (let i = segs.length - 1; i >= 0; i--) {
+        // 문장마다 연기: a long quote also gets a mark where each later sentence begins (⟦3b⟧, ⟦3c⟧ …)
+        if (beatsOn && segs[i].kind !== 'star') {
+            const inner = marked.indexOf(segs[i].text, segs[i].start);
+            const beats = inner >= 0 ? lineBeats(segs[i].text) : [0];
+            for (let b = beats.length - 1; b >= 1; b--) {
+                marked = marked.slice(0, inner + beats[b]) + `⟦${i + 1}${BEAT_LETTERS[b - 1]}⟧` + marked.slice(inner + beats[b]);
+                anyBeats = true;
+            }
+        }
         marked = marked.slice(0, segs[i].start) + `⟦${i + 1}⟧` + marked.slice(segs[i].start);
     }
     const system = [
@@ -1064,6 +1082,9 @@ function buildFastPrompt(text, segs, prevText, userName) {
         EMOTION_LADDERS,
         '- Also follow each character\'s temperament and acting note.',
         '- If a numbered quote is not spoken aloud (a quoted title, sign, or a word being mentioned), output: number|-',
+        ...(anyBeats ? [
+            '- Some long quotes have extra marks inside them, like ⟦3b⟧ or ⟦3c⟧, where a later sentence begins. The line for the number itself (3|speaker|gender|tag) sets how the quote STARTS. For a mark inside, add a line "3b|tag" — the mark and ONE tag, nothing else (no speaker name, no gender: the speaker never changes inside a quote) — in two cases only: (a) the delivery clearly changes at that sentence — a real shift of feeling, volume or pace that the text or narration shows (e.g. 3b|pleading, 3b|whispering, 3b|shouting); (b) the speaker makes a vocal sound right there — a sigh, a laugh, a cough, a gasp, a sniffle, clearing the throat — that the text or narration shows (e.g. 3b|sighing, 3b|coughs, 3b|chuckles). A sound can be combined with a feeling: 3b|sighing, tired. The tag after a mark is written exactly like the tag field above and picks from the SAME word lists (every feeling and every manner listed there is available here too — e.g. 3b|wistful, 3b|bitter, slowly, 3b|flustered, 3b|teasing, 3b|barely audible, 3b|voice trembling, 3b|laughs harder, 3b|scoffs, 3b|gasps, 3b|sniffles, 3b|clears throat, 3b|long pause), with the same emotional range per character. If neither applies, do not output that mark at all. Most marks need no line; never repeat the tag already in effect, and never invent a sound the text does not show.',
+        ] : []),
         ...(s.includeThoughts ? [
             '- Numbered *asterisk* pieces are usually narration (actions, descriptions, scenery) → output: number|-',
             '- ONLY when an *asterisk* piece is clearly a character\'s inner thought (first-person thinking), output: number|speaker|gender|tag|thought',
@@ -1081,6 +1102,7 @@ function buildFastPrompt(text, segs, prevText, userName) {
         '2|Edith|f|',
         ...(s.sfxEnabled ? ['S|2|door slam'] : []),
         '3|waiter|m|nervous',
+        ...(anyBeats ? ['3c|pleading'] : []),
         ...(s.includeThoughts ? ['4|-', '5|Cliff|m|wistful|thought'] : []),
     ];
     if (s.extraInstructions?.trim()) {
@@ -1092,6 +1114,23 @@ function buildFastPrompt(text, segs, prevText, userName) {
     return { system: system.join('\n'), user: user.join('\n') };
 }
 
+/** { parts: [...] } for a quote whose later sentences got their own cue ('' = keeps the delivery before it), or {}. */
+function beatParts(seg, n, firstTag, beatTags, speaker = '') {
+    if (!beatTags.size || seg.kind === 'star') return {};
+    const count = lineBeats(seg.text).length - 1;
+    if (count < 1) return {};
+    let current = String(firstTag ?? '').trim().toLowerCase();
+    const parts = [];
+    for (let b = 0; b < count; b++) {
+        let tag = beatTags.get(`${n}${BEAT_LETTERS[b]}`) ?? '';
+        if (tag.toLowerCase() === String(speaker).trim().toLowerCase() || /^[mfu]$/i.test(tag)) tag = ''; // a name or a gender is not a cue
+        const same = tag.toLowerCase() === current;
+        parts.push(same ? '' : tag);
+        if (tag) current = tag.toLowerCase();
+    }
+    return parts.some(Boolean) ? { parts } : {};
+}
+
 function parseFastOutput(raw, segs) {
     const cleaned = String(raw ?? '')
         .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -1099,12 +1138,22 @@ function parseFastOutput(raw, segs) {
         .replace(/```[a-z]*/gi, '');
     const labels = new Map();
     const sfxAfter = new Map(); // quote number -> [sound tags]
+    const beatTags = new Map(); // '3b' -> tag (문장마다 연기)
     for (const rawLine of cleaned.split('\n')) {
         const line = rawLine.trim().replace(/^[-*]\s*/, '');
         const sfx = /^S\s*\|\s*(\d+)\s*\|\s*(.+)$/i.exec(line);
         if (sfx) {
             const tag = sfx[2].replace(/[[\]|]/g, '').trim();
             if (tag) sfxAfter.set(Number(sfx[1]), [...(sfxAfter.get(Number(sfx[1])) ?? []), tag]);
+            continue;
+        }
+        const beat = /^⟦?(\d+)([b-g])⟧?\s*\|(.*)$/i.exec(line);
+        if (beat) {
+            // "3b|tag" is asked for; a model that repeats the whole line ("3b|Name|m|tag") still means its last part
+            const fields = beat[3].split('|').map(x => x.trim());
+            const picked = fields.length >= 3 ? fields[2] : fields.length === 2 && /^[mfu]$/i.test(fields[0]) ? fields[1] : fields.length === 2 ? '' : fields[0];
+            const tag = String(picked ?? '').replace(/[[\]]/g, '').trim();
+            if (tag && tag !== '-') beatTags.set(`${Number(beat[1])}${beat[2].toLowerCase()}`, tag);
             continue;
         }
         const m = /^⟦?(\d+)⟧?\s*\|(.*)$/.exec(line);
@@ -1139,6 +1188,7 @@ function parseFastOutput(raw, segs) {
                 type: l.thought || seg.kind === 'star' ? 'thought' : 'speech',
                 tag: l.tag,
                 text: seg.text,
+                ...beatParts(seg, i + 1, l.tag, beatTags, l.speaker),
             });
         }
         pushSfx(i + 1);
@@ -1743,10 +1793,12 @@ function pickVoice(line) {
     if (line.type === 'sfx' && autoMusicOf(line)) return autoMusicAllowed() ? MUSICGEN_VOICE : '';
     if (line.type === 'sfx' && s.sfxGenerate === false) return '';
     // a sound a character makes ("[panting, by Name]") and no own sound for it: that character's own voice acts it out
-    if (line.type === 'sfx' && !line.voiceId && modelInfo(s.model).tags) {
+    if (line.type === 'sfx' && !line.voiceId) {
         const by = parseSfx(line.text).by;
         const own = by ? findCastEntry(by)?.voiceId : '';
-        if (own && providerOf(own) === 'elevenlabs') return own;
+        const p = own ? providerOf(own) : '';
+        // ElevenLabs needs a tag-reading model for this; a Fish Audio voice always reads [cues]
+        if ((p === 'elevenlabs' && modelInfo(s.model).tags) || (p === 'fish' && s.useTags)) return own;
     }
     // the sound-effect model makes it — unless this line was given a voice of its own to act the sound out
     if (line.type === 'sfx' && sfxGenReady() && !(line.voiceId && providerOf(line.voiceId) === 'elevenlabs')) return SFXGEN_VOICE;
@@ -2172,6 +2224,50 @@ function deliveryTags(line) {
     return tags;
 }
 
+/**
+ * 문장마다 연기: where a long line may change its delivery — the start of each sentence (offsets into the text).
+ * Short lines, and sentences too short to carry a change, stay one beat. At most 6.
+ */
+function lineBeats(text) {
+    const t = String(text ?? '');
+    const starts = [0];
+    if (t.length < 40) return starts;
+    const re = /[.!?…。！？]+["'”’」』)\]]*\s+(?=\S)/gu;
+    let m;
+    while ((m = re.exec(t)) && starts.length < 6) {
+        const at = m.index + m[0].length;
+        if (at - starts[starts.length - 1] >= 15 && t.length - at >= 8) starts.push(at);
+    }
+    return starts;
+}
+
+/** Can cues inside a line be used at all right now? (a tag-reading ElevenLabs model, or Fish Audio voices) */
+function sentenceTagsOn() {
+    const s = getSettings();
+    return !!(s.sentenceTags && s.useTags && (modelInfo(s.model).tags || s.fishOn));
+}
+
+/** The line's text with its sentence cues put in (only where the classifier marked a change, and the text still splits the same way). */
+function beatText(line) {
+    const parts = Array.isArray(line?.parts) ? line.parts : null;
+    if (!parts || !parts.some(Boolean) || !getSettings().sentenceTags) return line.text;
+    const starts = lineBeats(line.text);
+    if (starts.length !== parts.length + 1) return line.text; // the text was edited since
+    let out = '';
+    starts.forEach((at, i) => {
+        const tag = i ? shapeTag(String(parts[i - 1] ?? '').replace(/[[\]]/g, '').trim(), line) : '';
+        out += (tag ? `[${tag}] ` : '') + line.text.slice(at, starts[i + 1]);
+    });
+    return out;
+}
+
+/** Fish Audio's names for a pause; with tags off, cues inside the line are taken out so they aren't read aloud. */
+function fishText(text, keepTags) {
+    const t = String(text ?? '');
+    if (!keepTags) return t.replace(/\s*\[[^\]\n]{1,60}\]\s*/g, ' ').replace(/\s+/g, ' ').trim() || t;
+    return t.replace(/\[long pause\]/gi, '[long-break]').replace(/\[(?:short )?pause\]/gi, '[break]');
+}
+
 function buildTtsText(line, voiceId = '') {
     const s = getSettings();
     const provider = providerOf(voiceId);
@@ -2197,7 +2293,9 @@ function buildTtsText(line, voiceId = '') {
         // a voice cannot make a breath or a moan from a tag alone: it needs something to say, so the sound is written out
         return `${tag} ${rest || sfxVocalText(fx) || '...'}`;
     }
-    if (!s.useTags || !modelInfo(s.model).tags) return line.text;
+    // Fish Audio reads [bracket] cues like ElevenLabs v4 does — whatever ElevenLabs model is picked
+    const fish = provider === 'fish';
+    if (!s.useTags || (!fish && !modelInfo(s.model).tags)) return fish ? fishText(line.text, false) : line.text;
     const tags = [];
     if (line.type === 'thought' && s.thoughtTag?.trim()) tags.push(s.thoughtTag.trim());
     // the character's accent and "always" tags (speech style), then the line's emotion tag
@@ -2207,7 +2305,7 @@ function buildTtsText(line, voiceId = '') {
     for (const t of always) if (!tags.includes(t)) tags.push(t);
     const shaped = shapeTag(line.tag, line);
     if (shaped && !tags.includes(shaped)) tags.push(shaped);
-    if (v4Tags()) {
+    if (fish || v4Tags()) {
         // the accent keeps its own bracket; everything else about the delivery shares one, without repeats
         const parts = [];
         for (const t of tags) {
@@ -2216,10 +2314,11 @@ function buildTtsText(line, voiceId = '') {
                 if (!parts.some(q => q.toLowerCase() === p.toLowerCase())) parts.push(p);
             }
         }
-        const head = [accent ? `[${accent}]` : '', parts.length ? `[${parts.join(', ')}]` : ''].filter(Boolean).join(' ');
-        return head + (head ? ' ' : '') + line.text;
+        const head = [accent ? `[${fish ? `with ${accent}` : accent}]` : '', parts.length ? `[${parts.join(', ')}]` : ''].filter(Boolean).join(' ');
+        const out = head + (head ? ' ' : '') + beatText(line);
+        return fish ? fishText(out, true) : out;
     }
-    return tags.map(t => `[${t}]`).join(' ') + (tags.length ? ' ' : '') + line.text;
+    return tags.map(t => `[${t}]`).join(' ') + (tags.length ? ' ' : '') + beatText(line);
 }
 
 // ---------------------------------------------------------------------------
@@ -2711,6 +2810,7 @@ async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOv
         : provider === 'musicgen' ? audioCacheKey(text, voiceId, 'music', 0, 0)
         : provider === 'gemini' ? audioCacheKey(text, voiceId, String(s.geminiModel).trim(), 0, 0)
         : provider === 'minimax' ? audioCacheKey(text, voiceId, String(s.minimaxModel).trim(), 0, 0)
+        : provider === 'fish' ? audioCacheKey(text, voiceId, `${String(s.fishModel).trim()}|${s.fishLatency}`, 0, 0)
         : audioCacheKey(text, voiceId, s.model, stability, similarity);
     const cacheKey = fresh ? `${baseKey}_t${Date.now().toString(36)}` : baseKey;
     if (!fresh) {
@@ -2727,6 +2827,7 @@ async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOv
         if (provider !== 'elevenlabs') {
             const blob = provider === 'sfxgen' ? await synthesizeSfxGen(text)
                 : provider === 'musicgen' ? await synthesizeMusicGen(text)
+                : provider === 'fish' ? await synthesizeFish(text, voiceId)
                 : await synthesizeOther(provider, text, voiceId);
             await putCachedAudio(cacheKey, blob);
             if (measure) noteLoudness(voiceId, blob);
@@ -2764,6 +2865,7 @@ async function synthesizeInner(text, voiceId, { fresh = false, stability: stabOv
 //     so one cast can mix services and a saved voice id says by itself where it has to be made.
 const GEMINI_PREFIX = 'gemini:';
 const MINIMAX_PREFIX = 'minimax:';
+const FISH_PREFIX = 'fish:';
 
 // --- MultiCast Sound (optional server plugin) --------------------------------
 // SillyTavern's server has no route to ElevenLabs' sound-effect model; the plugin adds one and reads the key
@@ -2772,7 +2874,7 @@ const SOUND_PLUGIN = '/api/plugins/multicast-sound';
 const SFXGEN_VOICE = 'sfxgen:model'; // stands in for a voice id on sound lines made by the sound-effect model
 const SFXGEN_LOOP_SECONDS = 12;
 const MUSICGEN_VOICE = 'musicgen:model'; // stands in for a voice id on music made by the music model
-const soundPlugin = { state: 'unknown', version: '', key: false, hf: false, features: [] }; // unknown | ready | none
+const soundPlugin = { state: 'unknown', version: '', key: false, hf: false, fish: false, features: [] }; // unknown | ready | none
 let musicGenLast = null; // { text, cost } of the music made last
 let sfxGenLast = null; // { text, cost } of the sound made last — the credits ElevenLabs reported for it
 
@@ -2787,12 +2889,12 @@ async function probeSoundPlugin() {
         const response = await fetch(`${SOUND_PLUGIN}/probe`, { method: 'POST', headers: getRequestHeaders(), body: '{}' });
         const json = response.ok ? await response.json() : null;
         if (json?.ok && Array.isArray(json.features) && json.features.includes('sfx')) {
-            Object.assign(soundPlugin, { state: 'ready', version: String(json.version ?? ''), key: !!json.key, hf: !!json.hf, features: json.features.map(String) });
+            Object.assign(soundPlugin, { state: 'ready', version: String(json.version ?? ''), key: !!json.key, hf: !!json.hf, fish: !!json.fish, features: json.features.map(String) });
         } else {
-            Object.assign(soundPlugin, { state: 'none', version: '', key: false });
+            Object.assign(soundPlugin, { state: 'none', version: '', key: false, fish: false, features: [] });
         }
     } catch {
-        Object.assign(soundPlugin, { state: 'none', version: '', key: false });
+        Object.assign(soundPlugin, { state: 'none', version: '', key: false, fish: false, features: [] });
     }
     const s = getSettings();
     const seen = soundPlugin.state === 'ready';
@@ -2804,7 +2906,116 @@ async function probeSoundPlugin() {
     return soundPlugin.state;
 }
 
+function syncFishUI() {
+    const $st = $('#voice_cast_fish_status');
+    if (!$st.length) return;
+    const blocked = fishBlocker();
+    $st.text(soundPlugin.state === 'unknown' ? '플러그인 확인 중…' : blocked ? `⚠️ ${blocked}` : `✅ 키 저장됨 · MultiCast Sound v${soundPlugin.version}`);
+    $('#voice_cast_fish_key_clear').toggle(!!soundPlugin.fish);
+}
+
+/** Fish Audio settings: key (kept on the server), model, quality, typed voices, public voice search. */
+function bindFishUI(reloadVoicesSoon) {
+    const s = getSettings();
+    const note = (msg, kind = 'info') => toastr[kind](msg, 'MultiCast TTS', { timeOut: 5000 });
+    const refresh = async () => { await probeSoundPlugin(); syncFishUI(); };
+    $('#voice_cast_fish_on').on('change', function () { if (this.checked) refresh(); });
+    if (s.fishOn) refresh(); else syncFishUI();
+
+    const saveKey = async (key) => {
+        await probeSoundPlugin();
+        if (!fishPluginReady()) { syncFishUI(); note(fishBlocker() || 'MultiCast Sound 플러그인이 필요해요.', 'warning'); return; }
+        try {
+            const response = await fishPost('/fish/key', { key });
+            const json = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                note(response.status === 400 && key ? 'Fish Audio가 이 키를 받아주지 않아요. 키를 다시 복사해서 넣어 주세요.' : `키 저장 실패 (HTTP ${response.status}). ${String(json?.error ?? '')}`, 'error');
+                return;
+            }
+            $('#voice_cast_fish_key').val('');
+            if (!key) note('Fish Audio 키를 지웠어요.');
+            else if (json.valid === true) note(`Fish Audio 키를 저장했어요.${json.credit !== null && json.credit !== undefined ? ` 남은 API 크레딧: $${Number(json.credit).toFixed(2)}` : ''}`, 'success');
+            else note('키를 저장했어요. (Fish Audio에 확인은 못 했어요. 목소리 목록이 불러와지면 된 거예요)');
+            await refresh();
+            reloadVoicesSoon();
+        } catch (e) {
+            console.warn(LOG, 'Fish key save failed', e);
+            note('키 저장 중에 연결이 끊겼어요. 다시 눌러 주세요.', 'error');
+        }
+    };
+    $('#voice_cast_fish_key_save').on('click', () => {
+        const key = String($('#voice_cast_fish_key').val() ?? '').trim();
+        if (!key) { note('키를 먼저 붙여넣어 주세요.', 'warning'); return; }
+        saveKey(key);
+    });
+    $('#voice_cast_fish_key_clear').on('click', async () => {
+        const { Popup } = SillyTavern.getContext();
+        if (await Popup.show.confirm('Fish Audio 키 지우기', '실리태번 서버에 저장된 Fish Audio 키를 지울까요?')) saveKey('');
+    });
+
+    const FISH_LISTED = ['s3-pro', 's3-pro-free', 'drama-3', 's2.1-pro'];
+    const listed = FISH_LISTED.includes(s.fishModel);
+    $('#voice_cast_fish_model').val(listed ? s.fishModel : '__custom__').on('change', function () {
+        const custom = this.value === '__custom__';
+        $('#voice_cast_fish_model_custom').toggle(custom);
+        if (!custom) { s.fishModel = String(this.value); save(); }
+        else $('#voice_cast_fish_model_custom').trigger('focus');
+    });
+    $('#voice_cast_fish_model_custom').val(listed ? '' : (s.fishModel ?? '')).toggle(!listed).on('input', function () {
+        s.fishModel = String(this.value).trim() || defaultSettings.fishModel;
+        save();
+    });
+    $('#voice_cast_fish_latency').val(s.fishLatency ?? 'normal').on('change', function () { s.fishLatency = String(this.value); save(); });
+    $('#voice_cast_fish_voices').val(s.fishVoices ?? '').on('input', function () { s.fishVoices = String(this.value); save(); reloadVoicesSoon(); });
+
+    // public voice library: find by name, listen, add to the lines above
+    let previewAudio = null;
+    const search = async () => {
+        const query = String($('#voice_cast_fish_search').val() ?? '').trim();
+        const $box = $('#voice_cast_fish_results').empty();
+        if (!query) return;
+        if (soundPlugin.state === 'unknown') await probeSoundPlugin();
+        const blocked = fishBlocker();
+        if (blocked) { note(blocked, 'warning'); return; }
+        $box.text('찾는 중…');
+        try {
+            const response = await fishPost('/fish/voices', { query });
+            const json = await response.json().catch(() => ({}));
+            $box.empty();
+            if (!response.ok) { $box.text(`찾기 실패 (HTTP ${response.status}). ${String(json?.error ?? '')}`); return; }
+            const voices = json.voices ?? [];
+            if (!voices.length) { $box.text('찾은 목소리가 없어요.'); return; }
+            for (const v of voices) {
+                const $row = $('<div class="vc_fish_result"><span class="vc_fish_result_name"></span><i class="fa-solid fa-play vc_fish_result_play" title="미리 듣기"></i><div class="vc_btn vc_fish_result_add"><span>추가</span></div></div>');
+                $row.find('.vc_fish_result_name').text([v.title, v.author ? `· ${v.author}` : '', (v.languages ?? []).length ? `· ${v.languages.join('/')}` : ''].filter(Boolean).join(' '));
+                $row.find('.vc_fish_result_play').toggle(!!v.preview).on('click', () => {
+                    try { previewAudio?.pause(); } catch { /* ignore */ }
+                    previewAudio = new Audio(v.preview);
+                    previewAudio.play().catch(() => note('미리 듣기를 재생하지 못했어요.', 'warning'));
+                });
+                $row.find('.vc_fish_result_add').on('click', () => {
+                    const have = String(s.fishVoices ?? '');
+                    if (have.includes(v.id)) { note('이미 추가된 목소리예요.'); return; }
+                    const name = String(v.title ?? '').replace(/[=\n]/g, ' ').trim() || v.id.slice(0, 8);
+                    s.fishVoices = (have.trim() ? `${have.trim()}\n` : '') + `${name}=${v.id}`;
+                    $('#voice_cast_fish_voices').val(s.fishVoices);
+                    save();
+                    reloadVoicesSoon();
+                    note(`"${name}" 목소리를 추가했어요. 캐스트의 목소리 칸에서 고를 수 있어요.`, 'success');
+                });
+                $box.append($row);
+            }
+        } catch (e) {
+            console.warn(LOG, 'Fish voice search failed', e);
+            $box.text('찾는 중에 연결이 끊겼어요.');
+        }
+    };
+    $('#voice_cast_fish_search_go').on('click', search);
+    $('#voice_cast_fish_search').on('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); search(); } });
+}
+
 function syncSoundPluginUI() {
+    syncFishUI();
     const $status = $('#voice_cast_sfxgen_status');
     if (!$status.length) return;
     const text = soundPlugin.state === 'ready'
@@ -2899,9 +3110,9 @@ async function synthesizeSfxGen(text) {
 }
 function providerOf(voiceId) {
     const id = String(voiceId ?? '');
-    return id === SFXGEN_VOICE ? 'sfxgen' : id === MUSICGEN_VOICE ? 'musicgen' : id.startsWith(GEMINI_PREFIX) ? 'gemini' : id.startsWith(MINIMAX_PREFIX) ? 'minimax' : 'elevenlabs';
+    return id === SFXGEN_VOICE ? 'sfxgen' : id === MUSICGEN_VOICE ? 'musicgen' : id.startsWith(GEMINI_PREFIX) ? 'gemini' : id.startsWith(MINIMAX_PREFIX) ? 'minimax' : id.startsWith(FISH_PREFIX) ? 'fish' : 'elevenlabs';
 }
-const PROVIDER_LABEL = { elevenlabs: 'ElevenLabs', gemini: 'Gemini', minimax: 'MiniMax', sfxgen: '효과음 모델', musicgen: '음악 모델' };
+const PROVIDER_LABEL = { elevenlabs: 'ElevenLabs', gemini: 'Gemini', minimax: 'MiniMax', fish: 'Fish Audio', sfxgen: '효과음 모델', musicgen: '음악 모델' };
 let lastElevenError = null; // why the ElevenLabs list failed the last time (the other services may still have loaded)
 
 /** Gemini / MiniMax through SillyTavern's server (it adds the saved key). Returns the audio blob. */
@@ -2928,6 +3139,79 @@ async function synthesizeOther(provider, text, voiceId) {
     const blob = await response.blob();
     if (!blob.size) throw new Error(`${PROVIDER_LABEL[provider]}가 빈 음성을 돌려줬어요.`);
     return blob;
+}
+
+// --- Fish Audio (through the MultiCast Sound plugin: SillyTavern's server has no route for it) ---
+
+function fishPluginReady() {
+    return soundPlugin.state === 'ready' && soundPlugin.features.includes('fish');
+}
+
+/** Why Fish Audio can't be used right now, in the user's words ('' when it can). */
+function fishBlocker() {
+    if (soundPlugin.state === 'unknown') return '';
+    if (soundPlugin.state !== 'ready') return 'MultiCast Sound 플러그인을 찾지 못했어요. Fish Audio는 플러그인이 있어야 써요.';
+    if (!soundPlugin.features.includes('fish')) return `MultiCast Sound 플러그인이 예전 버전(v${soundPlugin.version})이에요. 1.3.0 이상으로 업데이트하고 실리태번 서버를 다시 켜 주세요.`;
+    if (!soundPlugin.fish) return 'Fish Audio 키가 아직 없어요. 🔑 시작하기 → Fish Audio 쓰기에서 키를 저장해 주세요.';
+    return '';
+}
+
+async function fishPost(route, body) {
+    const { getRequestHeaders } = SillyTavern.getContext();
+    return fetch(`${SOUND_PLUGIN}${route}`, { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify(body) });
+}
+
+async function synthesizeFish(text, voiceId) {
+    const s = getSettings();
+    if (soundPlugin.state === 'unknown') await probeSoundPlugin();
+    const blocked = fishBlocker();
+    if (blocked) throw new Error(blocked);
+    const response = await fishPost('/fish/tts', { text, voice: voiceId.slice(FISH_PREFIX.length), model: String(s.fishModel).trim() || defaultSettings.fishModel, latency: s.fishLatency });
+    if (!response.ok) {
+        let detail = '';
+        try { detail = String((await response.json())?.error ?? '').slice(0, 200); } catch { /* not JSON */ }
+        const hint = response.status === 401 ? ' Fish Audio 키를 다시 확인해 주세요.'
+            : response.status === 402 ? ' Fish Audio API 크레딧이 없어요. fish.audio에서 충전하거나, 🔑 시작하기에서 Fish Audio 모델을 s3-pro-free(무료)로 바꿔 보세요.'
+            : response.status === 404 ? ' 플러그인을 1.3.0 이상으로 업데이트하고 서버를 다시 켜 주세요.'
+            : response.status === 429 ? ' 요청이 몰렸어요. 잠시 뒤에 다시 눌러 주세요.' : '';
+        throw new Error(`Fish Audio 요청 실패 (HTTP ${response.status}).${detail ? ` ${detail}` : ''}${hint}`);
+    }
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('Fish Audio가 빈 음성을 돌려줬어요.');
+    return blob;
+}
+
+/** Voices written by hand ("name=id" per line): the way to use one from Fish's public library. */
+function fishTypedVoices() {
+    return String(getSettings().fishVoices ?? '').split('\n').map(l => l.trim()).filter(Boolean).map((l) => {
+        const i = l.indexOf('=');
+        // a pasted fish.audio link works too: the id is its last part
+        const id = ((i >= 0 ? l.slice(i + 1) : l).trim().match(/[A-Za-z0-9_-]{8,64}\/?$/)?.[0] ?? '').replace(/\/$/, '');
+        const name = (i >= 0 ? l.slice(0, i) : '').trim() || id.slice(0, 8);
+        return id ? { id: FISH_PREFIX + id, name, gender: '', category: 'Fish Audio', preview: '' } : null;
+    }).filter(Boolean);
+}
+
+/** The user's own Fish voices (cloned or saved there) plus the typed ones. */
+async function fetchFishVoices() {
+    if (soundPlugin.state === 'unknown') await probeSoundPlugin();
+    const typed = fishTypedVoices();
+    if (fishBlocker()) return typed;
+    const response = await fishPost('/fish/voices', {});
+    if (!response.ok) {
+        const err = new Error(`HTTP ${response.status}`);
+        err.status = response.status;
+        throw err;
+    }
+    const mine = ((await response.json())?.voices ?? []).filter(v => v?.id).map(v => ({
+        id: FISH_PREFIX + v.id,
+        name: String(v.title ?? v.id),
+        gender: '',
+        category: ['Fish Audio', ...(v.languages ?? [])].join(' · '),
+        preview: String(v.preview ?? ''),
+    }));
+    const seen = new Set(mine.map(v => v.id));
+    return [...mine, ...typed.filter(v => !seen.has(v.id))];
 }
 
 /** Which Google key the server uses. Vertex takes its sign-in mode, region and project from SillyTavern's own Vertex AI settings. */
@@ -2986,6 +3270,15 @@ async function fetchVoices() {
         }
     }
     if (s.minimaxOn) out.push(...minimaxVoices());
+    if (s.fishOn) {
+        try {
+            out.push(...await fetchFishVoices());
+        } catch (e) {
+            console.warn(LOG, 'Fish Audio voice list failed', e);
+            out.push(...fishTypedVoices());
+            toastr.warning(`Fish Audio 목소리 목록을 못 불러왔어요 (${e?.status ? `HTTP ${e.status}` : '연결 오류'}). 키와 플러그인을 확인해 주세요.`, 'MultiCast TTS', { timeOut: 8000 });
+        }
+    }
     if (lastElevenError && !out.length) throw lastElevenError;
     return out;
 }
@@ -6506,7 +6799,7 @@ function fillCastAccent($row, value, voiceId = '') {
     let hint = '';
     if (set && !g.useTags) hint = '⚠️ "감정 태그로 연기시키기"가 꺼져 있어서 억양이 안 붙어요. (🎬 연기 탭)';
     else if (set && provider === 'minimax') hint = '⚠️ MiniMax 목소리에는 억양 지시가 안 들어가요.';
-    else if (set && provider !== 'gemini' && !modelInfo(g.model).tags) hint = '⚠️ 지금 고른 일레븐랩스 모델은 태그를 못 읽어서 억양이 안 먹혀요. v3 · v4에서 돼요.';
+    else if (set && provider !== 'gemini' && provider !== 'fish' && !modelInfo(g.model).tags) hint = '⚠️ 지금 고른 일레븐랩스 모델은 태그를 못 읽어서 억양이 안 먹혀요. v3 · v4에서 돼요.';
     else if (set) hint = '이 캐릭터 대사마다 억양 태그가 붙어요. 새로 만드는 음성부터 적용되고, 목소리에 따라 잘 나는 정도가 달라요.';
     $row.find('.vc_cast_accent_hint').text(hint).toggle(!!hint);
 }
@@ -6623,7 +6916,7 @@ async function loadVoices(showToast = false) {
     try {
         voiceList = await fetchVoices();
         // ElevenLabs first (as before), then the other services, each by name
-        const rank = { elevenlabs: 0, gemini: 1, minimax: 2 };
+        const rank = { elevenlabs: 0, gemini: 1, minimax: 2, fish: 3 };
         voiceList.sort((a, b) => (rank[providerOf(a.id)] - rank[providerOf(b.id)]) || a.name.localeCompare(b.name));
         $('#voice_cast_key').toggleClass('success', !lastElevenError);
         renderVoiceSelects();
@@ -6716,6 +7009,7 @@ function editorRowHtml() {
             </div>
         </div>
         <textarea class="vc_field vc_e_text" rows="2" placeholder="대사"></textarea>
+        <div class="vc_hint vc_sub vc_e_beats" style="display:none"></div>
     </div>`;
 }
 
@@ -6736,6 +7030,17 @@ function makeEditorRow(line) {
     if (line.orig) {
         $row.data('orig', line.orig);
         $row.find('.vc_e_text').attr('title', `원문: ${line.orig}`);
+    }
+    // 문장마다 연기: the cues inside the line travel with the row, and are shown under it
+    if (Array.isArray(line.parts) && line.parts.some(Boolean)) {
+        $row.data('parts', line.parts);
+        const showBeats = () => {
+            const now = { ...readEditorRow($row, { ignoreVoice: true }) };
+            const withCues = beatText(now);
+            $row.find('.vc_e_beats').text(withCues !== now.text ? `🎭 문장별 연기: ${withCues}` : '').toggle(withCues !== now.text);
+        };
+        $row.find('.vc_e_text, .vc_e_tag').on('input', showBeats);
+        setTimeout(showBeats, 0);
     }
     refreshRowVoiceSelect($row, line.voiceId ?? '');
     // remember which audio take belongs to this line, and what the line looked like when it was made
@@ -6759,7 +7064,7 @@ function updateRowBadge($row) {
 }
 
 function lineSignature(line) {
-    return JSON.stringify([line.speaker, line.gender, line.type, line.tag, line.text, line.voiceId ?? '']);
+    return JSON.stringify([line.speaker, line.gender, line.type, line.tag, line.text, line.voiceId ?? '']); // (line.parts depend on the text alone)
 }
 
 /** Rebuilds the voice dropdown so the "auto" option shows which voice would be used right now. */
@@ -6786,6 +7091,7 @@ function readEditorRow($row, { ignoreVoice = false } = {}) {
     };
     if ($row.find('.vc_e_type').val() === 'sfxstop' && !parseSfx(line.text).stop) line.text = '[stop]';
     if ($row.data('orig')) line.orig = $row.data('orig');
+    if ($row.data('parts') && line.type !== 'sfx') line.parts = $row.data('parts');
     const voiceId = ignoreVoice ? '' : String($row.find('.vc_e_voice').val() ?? '');
     if (voiceId) line.voiceId = voiceId;
     if (!ignoreVoice) {
@@ -8797,6 +9103,42 @@ function settingsHtml() {
                     <textarea id="voice_cast_minimax_voices" class="vc_field" rows="3" placeholder="서하=여기에_목소리_ID" spellcheck="false"></textarea>
                     <div class="vc_hint">MiniMax는 목소리 목록을 불러올 수 없어서 쓸 목소리 ID를 직접 적어요. "이름=ID"로 적으면 이름으로 보여요. 이 경로로는 감정 태그가 전달되지 않아요.</div>
                 </div>
+                <label class="vc_check vc_sw"><input id="voice_cast_fish_on" type="checkbox" /><span>Fish Audio 쓰기</span></label>
+                <div id="voice_cast_fish_block" style="display:none">
+                    <div class="vc_hint" id="voice_cast_fish_status"></div>
+                    <label for="voice_cast_fish_key">Fish Audio API 키</label>
+                    <div class="vc_row">
+                        <input id="voice_cast_fish_key" type="password" class="vc_field" placeholder="fish.audio → API Keys에서 만든 키" autocomplete="new-password" spellcheck="false" autocapitalize="off" style="flex:1 1 160px" />
+                        <div class="vc_btn" id="voice_cast_fish_key_save"><i class="fa-solid fa-key"></i><span>저장</span></div>
+                        <div class="vc_btn" id="voice_cast_fish_key_clear" title="저장된 Fish Audio 키 지우기"><i class="fa-solid fa-trash"></i></div>
+                    </div>
+                    <div class="vc_hint vc_sub">키는 저장을 누를 때 한 번만 실리태번 서버로 보내져서 서버의 키 저장소에 보관돼요. 이 화면이나 브라우저에는 남지 않아요.</div>
+                    <label for="voice_cast_fish_model">Fish Audio 모델</label>
+                    <select id="voice_cast_fish_model" class="vc_field">
+                        <option value="drama-3">drama-3 · 기본 · 연기용 (유료, 제일 비쌈)</option>
+                        <option value="s3-pro">s3-pro · 또박또박 정확한 발음 (유료)</option>
+                        <option value="s3-pro-free">s3-pro-free · 무료 시험용</option>
+                        <option value="s2.1-pro">s2.1-pro · 이전 세대 (유료)</option>
+                        <option value="__custom__">✏️ 직접 입력</option>
+                    </select>
+                    <input id="voice_cast_fish_model_custom" type="text" class="vc_field" placeholder="Fish Audio 문서의 모델 이름" spellcheck="false" autocapitalize="off" autocomplete="off" style="display:none" />
+                    <div class="vc_hint vc_sub">연기는 drama-3가 제일 좋아서 기본이에요. 유료 모델은 Fish Audio에 API 크레딧을 충전해야 하고, 충전 전에는 s3-pro-free(무료 한도 안에서 쓰는 시험용)만 돼요. 요금은 Fish Audio 쪽에서 글자 수(바이트)로 계산하고, 한글은 한 글자가 3바이트예요.</div>
+                    <label for="voice_cast_fish_latency">품질 · 속도</label>
+                    <select id="voice_cast_fish_latency" class="vc_field">
+                        <option value="normal">품질 우선 (추천)</option>
+                        <option value="balanced">균형</option>
+                        <option value="low">속도 우선 (무료 모델에선 균형으로 바뀌어요)</option>
+                    </select>
+                    <label for="voice_cast_fish_voices">공개 목소리 추가 (한 줄에 하나)</label>
+                    <textarea id="voice_cast_fish_voices" class="vc_field" rows="3" placeholder="서하=여기에_목소리_ID" spellcheck="false"></textarea>
+                    <div class="vc_hint vc_sub">내가 Fish Audio에서 직접 만들거나 복제한 목소리는 키를 저장하면 자동으로 불러와요 (아직 만든 게 없으면 아무것도 안 나와요). 남이 공개한 목소리는 여기에 "이름=ID"로 적거나 아래에서 찾아서 추가해요. fish.audio 목소리 페이지 주소를 통째로 붙여도 돼요.</div>
+                    <div class="vc_row">
+                        <input id="voice_cast_fish_search" type="text" class="vc_field" placeholder="공개 목소리 찾기 (이름)" style="flex:1 1 160px" />
+                        <div class="vc_btn" id="voice_cast_fish_search_go"><i class="fa-solid fa-magnifying-glass"></i><span>찾기</span></div>
+                    </div>
+                    <div id="voice_cast_fish_results" class="vc_fish_results"></div>
+                    <div class="vc_hint">Fish Audio는 MultiCast Sound 플러그인(1.3.0 이상)이 있어야 써요. 감정 태그는 일레븐랩스 v4처럼 [대괄호]로 대사 앞과 중간에 들어가요. 효과음은 지금처럼 일레븐랩스나 내장 효과음으로 나오고, 캐릭터가 직접 내는 숨소리 같은 소리는 그 캐릭터의 Fish 목소리가 연기해요.</div>
+                </div>
                 
                     </div>
                 </section>
@@ -8954,6 +9296,8 @@ function settingsHtml() {
                 <div class="vc_hint vc_sub">[angry] 같은 태그 · v3/v4 전용</div>
                 <label class="vc_check vc_sw"><input id="voice_cast_v4_tags" type="checkbox" /><span>v4 방식으로 태그 묶기</span></label>
                 <div class="vc_hint vc_sub">v4 · v4 Turbo에서만 써요. 한 대사의 연기 지시를 [soft-spoken, anxious, whispering]처럼 한 괄호에 묶고, 깡통이 "감정 + 말하는 방식"까지 골라요. 새로 만드는 음성부터 적용. 연기가 어색해지면 꺼 보세요.</div>
+                <label class="vc_check vc_sw"><input id="voice_cast_sentence_tags" type="checkbox" /><span>문장마다 연기 바꾸기 <span class="vc_beta">실험</span></span></label>
+                <div class="vc_hint vc_sub">긴 대사 안에서 감정이 확 바뀌는 문장 앞에 태그를 하나 더 넣어요. 그래서 한 대사가 처음부터 끝까지 한 톤으로만 읽히지 않아요. ⚡ 빠른 분류로 새로 분류하는 메시지부터 적용되고, 이미 만든 음성은 그대로예요. 태그를 읽는 일레븐랩스 모델(v3 · v4)과 Fish Audio 목소리에서 돼요. 연기가 과하거나 목소리가 튀면 꺼 주세요.</div>
                 <div class="vc_row">
                     <label for="voice_cast_thought_tag">속마음에 붙일 태그</label>
                     <input id="voice_cast_thought_tag" type="text" class="vc_field" style="width:120px" placeholder="whispering" />
@@ -9367,6 +9711,7 @@ function bindSettingsUI() {
         updateWandItem();
     });
     bindCheck('#voice_cast_use_tags', 'useTags');
+    bindCheck('#voice_cast_sentence_tags', 'sentenceTags');
     bindCheck('#voice_cast_normalize', 'normalize');
     bindCheck('#voice_cast_sfx_engine', 'sfxEngine');
     $('#voice_cast_bgm').prop('checked', s.bgm !== false).on('change', function () { s.bgm = !!this.checked; save(); setTimeout(updateInlinePrompt, 0); });
@@ -9559,7 +9904,7 @@ function bindSettingsUI() {
     bindCheck('#voice_cast_sfx_overlay', 'sfxOverlay');
     // other voice services: switch, model, MiniMax voice ids — the voice pickers refresh when something changes
     const reloadVoicesSoon = (() => { let t = 0; return () => { clearTimeout(t); t = setTimeout(() => loadVoices(false).catch(() => {}), 600); }; })();
-    for (const [id, key, block] of [['#voice_cast_gemini_on', 'geminiOn', '#voice_cast_gemini_block'], ['#voice_cast_minimax_on', 'minimaxOn', '#voice_cast_minimax_block']]) {
+    for (const [id, key, block] of [['#voice_cast_gemini_on', 'geminiOn', '#voice_cast_gemini_block'], ['#voice_cast_minimax_on', 'minimaxOn', '#voice_cast_minimax_block'], ['#voice_cast_fish_on', 'fishOn', '#voice_cast_fish_block']]) {
         $(block).toggle(!!s[key]);
         $(id).prop('checked', !!s[key]).on('change', function () {
             s[key] = !!this.checked;
@@ -9579,6 +9924,7 @@ function bindSettingsUI() {
     $('#voice_cast_minimax_model').val(s.minimaxModel ?? '').on('input', function () { s.minimaxModel = String(this.value).trim() || defaultSettings.minimaxModel; save(); });
     $('#voice_cast_minimax_host').val(s.minimaxHost ?? defaultSettings.minimaxHost).on('change', function () { s.minimaxHost = String(this.value); save(); });
     $('#voice_cast_minimax_voices').val(s.minimaxVoices ?? '').on('input', function () { s.minimaxVoices = String(this.value); save(); reloadVoicesSoon(); });
+    bindFishUI(reloadVoicesSoon);
     $('#voice_cast_sfx_generate').prop('checked', s.sfxGenerate !== false).on('change', function () { s.sfxGenerate = !!this.checked; save(); });
     bindCheck('#voice_cast_sfx_adult', 'adultSfx');
     $('#voice_cast_sfx_adult').on('change', () => setTimeout(() => { updateInlinePrompt(); renderDirectTags(); }, 0));
