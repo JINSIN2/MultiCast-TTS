@@ -84,7 +84,8 @@ const defaultSettings = Object.freeze({
     fishOn: false,           // Fish Audio voices (through the MultiCast Sound plugin, key kept on the server)
     fishModel: 'drama-3',
     fishLatency: 'normal',   // normal = best quality | balanced | low
-    fishVoices: '',          // extra voice ids from Fish's public library, "name=id" per line
+    fishVoices: '',
+    fishMine: [],   // the user's own Fish Audio voices as last listed (used when the list cannot be fetched)          // extra voice ids from Fish's public library, "name=id" per line
     minimaxOn: false,
     minimaxModel: 'speech-02-hd',
     minimaxHost: 'https://api.minimax.io',
@@ -2944,6 +2945,7 @@ function bindFishUI(reloadVoicesSoon) {
         await probeSoundPlugin();
         if (!fishPluginReady()) { syncFishUI(); note(fishBlocker() || 'MultiCast Sound 플러그인이 필요해요.', 'warning'); return; }
         try {
+            fishListWarned = false;
             const response = await fishPost('/fish/key', { key });
             const json = await response.json().catch(() => ({}));
             if (!response.ok) {
@@ -3174,9 +3176,9 @@ function fishBlocker() {
     return '';
 }
 
-async function fishPost(route, body) {
+async function fishPost(route, body, signal = undefined) {
     const { getRequestHeaders } = SillyTavern.getContext();
-    return fetch(`${SOUND_PLUGIN}${route}`, { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify(body) });
+    return fetch(`${SOUND_PLUGIN}${route}`, { method: 'POST', headers: getRequestHeaders(), body: JSON.stringify(body), signal });
 }
 
 async function synthesizeFish(text, voiceId) {
@@ -3211,23 +3213,52 @@ function fishTypedVoices() {
 }
 
 /** The user's own Fish voices (cloned or saved there) plus the typed ones. */
+let fishListWarned = false; // the notice about a failed list is shown once per page load
 async function fetchFishVoices() {
     if (soundPlugin.state === 'unknown') await probeSoundPlugin();
     const typed = fishTypedVoices();
     if (fishBlocker()) return typed;
-    const response = await fishPost('/fish/voices', {});
-    if (!response.ok) {
-        const err = new Error(`HTTP ${response.status}`);
-        err.status = response.status;
-        throw err;
+    const s = getSettings();
+    let mine;
+    // Fish Audio's "my voices" list can be slow or fail while the key is fine: it gets a few seconds,
+    // and when it does not answer, the list from last time is used (voices added by hand never depend on it).
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 6000);
+    try {
+        const response = await fishPost('/fish/voices', {}, abort.signal);
+        if (!response.ok) {
+            const err = new Error(`HTTP ${response.status}`);
+            err.status = response.status;
+            throw err;
+        }
+        mine = ((await response.json())?.voices ?? []).filter(v => v?.id).map(v => ({
+            id: FISH_PREFIX + v.id,
+            name: String(v.title ?? v.id),
+            gender: '',
+            category: ['Fish Audio', ...(v.languages ?? [])].join(' · '),
+            preview: String(v.preview ?? ''),
+        }));
+        const keep = mine.slice(0, 200);
+        if (JSON.stringify(keep) !== JSON.stringify(s.fishMine ?? [])) {
+            s.fishMine = keep;
+            save();
+        }
+    } catch (e) {
+        console.warn(LOG, 'Fish Audio own voice list failed — using the list from last time', e);
+        mine = Array.isArray(s.fishMine) ? s.fishMine.filter(v => v?.id) : [];
+        // a slow answer is Fish Audio being slow, not something the user can fix: no notice for that
+        if (!fishListWarned && e?.name !== 'AbortError') {
+            fishListWarned = true;
+            const refused = e?.status === 401 || e?.status === 403;
+            const why = e?.status ? `HTTP ${e.status}` : '연결 오류';
+            toastr.warning(refused
+                ? `Fish Audio가 저장된 키를 받아주지 않아요 (${why}). 🔑 시작하기 → Fish Audio 쓰기에서 키를 다시 넣어 주세요.`
+                : `Fish Audio에서 내 목소리 목록을 못 받아왔어요 (${why}). 키는 그대로 저장돼 있고, 추가해 둔 목소리는 그대로 쓸 수 있어요.`,
+            'MultiCast TTS', { timeOut: 8000 });
+        }
+    } finally {
+        clearTimeout(timer);
     }
-    const mine = ((await response.json())?.voices ?? []).filter(v => v?.id).map(v => ({
-        id: FISH_PREFIX + v.id,
-        name: String(v.title ?? v.id),
-        gender: '',
-        category: ['Fish Audio', ...(v.languages ?? [])].join(' · '),
-        preview: String(v.preview ?? ''),
-    }));
     const seen = new Set(mine.map(v => v.id));
     return [...mine, ...typed.filter(v => !seen.has(v.id))];
 }
