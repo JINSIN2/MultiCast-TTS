@@ -7,7 +7,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "anonymous",
-    "version": "3.12.1",
+    "version": "3.12.2",
     "homePage": "https://github.com/JINSIN2/MultiCast-TTS",
     "auto_update": true
 }
