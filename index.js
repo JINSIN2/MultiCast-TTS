@@ -223,8 +223,8 @@ function tagRule(key, empty) {
     }
     return [
         `- ${key}: a short English delivery tag for voice acting, describing HOW the line is said. Usually ONE word for the feeling. Add a second part after a comma ONLY when the text clearly shows both a feeling and a manner of speaking, e.g. "anxious, whispering", "playful, softly", "bitter, slowly". Never put two feelings, or two parts that pull against each other, in one tag. ${empty}`,
-        '  feelings: soft, warm, calm, peaceful, content, happy, delighted, cute, reassuring, sympathetic, firm, serious, deadpan, dismissive, irritated, annoyed, frustrated, stressed, amused, teasing, playful, mischievous, sheepish, hesitant, cautious, nervous, anxious, vulnerable, threatened, alarmed, panicking, desperate, sad, wistful, despairing, tired, sleepy, drowsy, groggy, bored, distant, sarcastic, cold, bitter, flustered, confused, surprised, impressed, curious, questioning, thoughtful, proud, excited, amazed, angry, appalled, scared, pleading',
-        '  manners: whispering, softly, quietly, hushed, barely audible, mumbling, shouting, booming, dramatically, slowly, rushed, snappy, drawn out, short pause, long pause, laughing, laughs harder, cracking up, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, frustrated sigh, groans, tsk, hums, yawns, coughs, lip smack, swallows, gulps, sniffles, exhales sharply, inhales deeply, gasps, happy gasp, clears throat, crying, sobbing, starts crying',
+        '  feelings: soft, warm, calm, peaceful, content, happy, delighted, cute, reassuring, sympathetic, firm, serious, deadpan, dismissive, irritated, annoyed, frustrated, stressed, amused, teasing, playful, mischievous, sheepish, hesitant, cautious, nervous, anxious, vulnerable, threatened, alarmed, panicking, desperate, sad, wistful, despairing, tired, sleepy, drowsy, groggy, bored, distant, sarcastic, cold, bitter, flustered, confused, surprised, impressed, curious, questioning, thoughtful, proud, excited, amazed, hopeful, optimistic, trusting, intrigued, puzzled, in disbelief, smug, triumphant, powerful, startled, jittery, frazzled, let down, critical, disgusted, repelled, aggressive, angry, appalled, scared, pleading',
+        '  manners: whispering, softly, quietly, low, hushed, barely audible, mumbling, shouting, booming, threatening, dramatically, slowly, rushed, speedy, snappy, drawn out, short pause, long pause, laughing, laughs harder, cracking up, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, frustrated sigh, groans, tsk, hums, yawns, coughs, lip smack, swallows, gulps, sniffles, exhales sharply, inhales deeply, gasps, happy gasp, clears throat, crying, sobbing, starts crying',
         ...(intimate ? [`  intimate (only in intimate scenes between adults, where the narration shows desire, pleasure or tension): ${INTIMATE_DELIVERY}`] : []),
     ].join('\n');
 }
@@ -327,7 +327,7 @@ function rangeInfo(entry) {
 const EMOTION_WORDS = new Set(['firm', 'irritated', 'angry', 'furious', 'shouting', 'stern', 'annoyed', 'wistful', 'subdued', 'sad', 'tearful',
     'crying', 'sobbing', 'warm', 'amused', 'cheerful', 'laughing', 'ecstatic', 'excited', 'uneasy', 'hesitant', 'nervous', 'scared',
     'anxious', 'stressed', 'mad', 'aggressive', 'amazed', 'playful', 'proud', 'desperate', 'despairing', 'vulnerable', 'threatened',
-    'panicked', 'screaming', 'surprised', 'startled', 'shocked', 'tender', 'loving', 'passionate', 'frustrated', 'upset', 'cold', 'bitter']);
+    'panicked', 'screaming', 'surprised', 'startled', 'shocked', 'tender', 'loving', 'passionate', 'frustrated', 'upset', 'cold', 'bitter', 'disgusted', 'repelled', 'triumphant', 'jittery', 'frazzled', 'smug']);
 
 /**
  * The tag alone makes v3/v4 act it out fully — so a restrained character's tag is softened in words
@@ -356,6 +356,21 @@ function rangeStability(entry, base) {
     if (!own) return base;
     const map = { 1: 0.95, 2: 0.8, 3: base, 4: Math.max(0, base - 0.15), 5: Math.max(0, base - 0.3) };
     return range === 1 || range === 2 ? Math.max(base, map[range]) : map[range];
+}
+
+/**
+ * How strongly a line may be acted, and how it follows from the lines before it.
+ * Without this the classifier tags each line on its own and a calm talk suddenly gets one shouted line.
+ */
+function actingFlowRules() {
+    const base = '- Match the intensity actually written in the text — do not exaggerate. When unsure between two steps, pick the lower one.';
+    if (getSettings().emotionLevel === 'strong') return [base];
+    return [
+        base,
+        '- Read the whole scene first, then tag. A speaker\u2019s tone carries over from their previous line: keep the same step or move ONE step up or down. Jump further only when the narration or the line itself shows a sudden break (e.g. "she snapped", "he roared", "burst into tears", something slammed, ALL CAPS, several exclamation marks in a row).',
+        '- A single "!", a short command, a sharp word or a strong opinion is emphasis, not shouting. Such lines are at most firm, irritated or excited — or have no tag at all.',
+        '- Step 4–5 tags (angry, furious, shouting, screaming, sobbing, panicked, ecstatic and the like) are rare. Use one only when the text explicitly shows that level, and go back down on the following lines unless the outburst clearly continues. In a calm conversation most lines have an empty tag or a step 1–2 tag.',
+    ];
 }
 
 const EMOTION_RULES = {
@@ -760,7 +775,7 @@ function buildClassifierPromptFrom(known, userName, text, prevText) {
         `- "speaker": who says/thinks it. Use the exact name from the known characters list when it matches. The user's character is "${userName}" — in impersonation-style messages the user's character may also speak. Unnamed side characters get a short descriptive English label (e.g. "waiter", "old man"). Use "unknown" only if truly impossible to tell.`,
         '- "gender": "m", "f", or "u". Infer from names, pronouns, honorifics, and context. Use the gender given in the known characters list when available.',
         tagRule('"tag"', 'Use "" for neutral delivery.'),
-        '- Match the intensity actually written in the text — do not exaggerate. When unsure between two steps, pick the lower one.',
+        ...actingFlowRules(),
         `- Every speaker has an emotional range from 1 (very restrained) to 5 (very expressive). Characters in the known list show theirs; anyone else uses ${GLOBAL_RANGE[s.emotionLevel] ?? 3}/5.`,
         EMOTION_LADDERS,
         ...(s.sfxEnabled ? [
@@ -1077,7 +1092,7 @@ function buildFastPrompt(text, segs, prevText, userName) {
         `- speaker: use the exact name from the known characters list when it matches. The user's character is "${userName}" — in impersonation-style messages the user's character may also speak. Unnamed side characters get a short descriptive English label (e.g. waiter, old man). Use unknown only if truly impossible to tell.`,
         '- gender: m, f, or u. Use the gender from the known characters list when available.',
         tagRule('tag', 'Leave it empty for neutral delivery.'),
-        '- Match the intensity actually written in the text — do not exaggerate. When unsure between two steps, pick the lower one.',
+        ...actingFlowRules(),
         `- Every speaker has an emotional range from 1 (very restrained) to 5 (very expressive). Characters in the known list show theirs; anyone else uses ${GLOBAL_RANGE[s.emotionLevel] ?? 3}/5.`,
         EMOTION_LADDERS,
         '- Also follow each character\'s temperament and acting note.',
@@ -2236,6 +2251,9 @@ function lineBeats(text) {
     let m;
     while ((m = re.exec(t)) && starts.length < 6) {
         const at = m.index + m[0].length;
+        // "Mr. Malfoy" and "you are... experienced" are not new sentences
+        if (/(?:^|[\s"'“‘(])(?:Mr|Mrs|Ms|Mx|Dr|Prof|Sr|Jr|St|Mt|vs|etc|No)\.$/i.test(t.slice(0, m.index + 1))) continue;
+        if (/^(?:\.{2,}|…+)$/.test(m[0].trim()) && /^\p{Ll}/u.test(t.slice(at))) continue;
         if (at - starts[starts.length - 1] >= 15 && t.length - at >= 8) starts.push(at);
     }
     return starts;
@@ -7009,7 +7027,7 @@ function editorRowHtml() {
             </div>
         </div>
         <textarea class="vc_field vc_e_text" rows="2" placeholder="대사"></textarea>
-        <div class="vc_hint vc_sub vc_e_beats" style="display:none"></div>
+        <div class="vc_e_beats" style="display:none"></div>
     </div>`;
 }
 
@@ -7031,17 +7049,17 @@ function makeEditorRow(line) {
         $row.data('orig', line.orig);
         $row.find('.vc_e_text').attr('title', `원문: ${line.orig}`);
     }
-    // 문장마다 연기: the cues inside the line travel with the row, and are shown under it
-    if (Array.isArray(line.parts) && line.parts.some(Boolean)) {
-        $row.data('parts', line.parts);
-        const showBeats = () => {
-            const now = { ...readEditorRow($row, { ignoreVoice: true }) };
-            const withCues = beatText(now);
-            $row.find('.vc_e_beats').text(withCues !== now.text ? `🎭 문장별 연기: ${withCues}` : '').toggle(withCues !== now.text);
-        };
-        $row.find('.vc_e_text, .vc_e_tag').on('input', showBeats);
-        setTimeout(showBeats, 0);
-    }
+    // 문장마다 연기: the cues inside the line travel with the row, and can be changed under it
+    if (Array.isArray(line.parts)) $row.data('parts', [...line.parts]);
+    $row.find('.vc_e_text').on('input', () => renderRowBeats($row));
+    $row.find('.vc_e_type').on('change', () => renderRowBeats($row));
+    $row.find('.vc_e_beats').on('input', '.vc_e_beat_tag', function () {
+        const parts = [...($row.data('parts') ?? [])];
+        parts[Number(this.dataset.i)] = String(this.value ?? '').replace(/[[\]]/g, '').trim();
+        $row.data('parts', parts);
+        updateRowBadge($row);
+    });
+    renderRowBeats($row, true);
     refreshRowVoiceSelect($row, line.voiceId ?? '');
     // remember which audio take belongs to this line, and what the line looked like when it was made
     if (line.audioKey) {
@@ -7064,7 +7082,35 @@ function updateRowBadge($row) {
 }
 
 function lineSignature(line) {
-    return JSON.stringify([line.speaker, line.gender, line.type, line.tag, line.text, line.voiceId ?? '']); // (line.parts depend on the text alone)
+    const cues = Array.isArray(line.parts) && line.parts.some(Boolean) ? [line.parts.join('|')] : [];
+    return JSON.stringify([line.speaker, line.gender, line.type, line.tag, line.text, line.voiceId ?? '', ...cues]);
+}
+
+/**
+ * 문장마다 연기 in the editor: one small tag field in front of every later sentence of a long line.
+ * Empty = that sentence goes on in the delivery before it. Shown only while the switch is on.
+ */
+function renderRowBeats($row, first = false) {
+    const $box = $row.find('.vc_e_beats');
+    const type = $row.find('.vc_e_type').val();
+    const text = String($row.find('.vc_e_text').val() ?? '').trim();
+    const starts = getSettings().sentenceTags && !['sfx', 'sfxstop'].includes(type) ? lineBeats(text) : [0];
+    if (starts.length < 2) {
+        $box.hide().empty();
+        return;
+    }
+    // the text was edited and now splits differently → keep the cues that still have a sentence
+    // (when the row is first shown, cues that no longer fit were not being used — they are dropped)
+    let old = Array.isArray($row.data('parts')) ? $row.data('parts') : [];
+    if (first && old.length !== starts.length - 1) old = [];
+    const parts = starts.slice(1).map((_, i) => String(old[i] ?? ''));
+    $row.data('parts', parts);
+    const rows = starts.slice(1).map((at, i) => `
+        <div class="vc_e_beat">
+            <input type="text" class="vc_field vc_e_beat_tag" data-i="${i}" value="${escapeHtml(parts[i])}" placeholder="그대로" title="이 문장 앞에 넣을 태그 (예: sighing, pleading). 비우면 앞 문장의 연기 그대로 이어져요" />
+            <span class="vc_e_beat_text">${escapeHtml(text.slice(at, starts[i + 2]).trim())}</span>
+        </div>`).join('');
+    $box.html(`<div class="vc_hint vc_sub">🎭 문장별 연기 — 문장 앞에 넣을 태그를 바꾸거나 지울 수 있어요. 비우면 앞 문장 그대로 이어져요.</div>${rows}`).show();
 }
 
 /** Rebuilds the voice dropdown so the "auto" option shows which voice would be used right now. */
@@ -7091,7 +7137,8 @@ function readEditorRow($row, { ignoreVoice = false } = {}) {
     };
     if ($row.find('.vc_e_type').val() === 'sfxstop' && !parseSfx(line.text).stop) line.text = '[stop]';
     if ($row.data('orig')) line.orig = $row.data('orig');
-    if ($row.data('parts') && line.type !== 'sfx') line.parts = $row.data('parts');
+    const cues = $row.data('parts');
+    if (Array.isArray(cues) && cues.some(Boolean) && line.type !== 'sfx') line.parts = [...cues];
     const voiceId = ignoreVoice ? '' : String($row.find('.vc_e_voice').val() ?? '');
     if (voiceId) line.voiceId = voiceId;
     if (!ignoreVoice) {
@@ -8341,13 +8388,16 @@ const DIRECT_TAGS = [
         ['tired', '지쳐서'], ['bored', '지루하게'], ['sleepy', '졸려서'], ['drowsy', '나른하게'], ['groggy', '잠이 덜 깨서'],
         ['delighted', '반가워서'], ['reassuring', '안심시키듯'], ['sympathetic', '안쓰러워하며'], ['sheepish', '머쓱하게'], ['mischievous', '짓궂게'],
         ['dismissive', '귀찮다는 듯'], ['alarmed', '깜짝 놀라'], ['panicking', '허둥지둥'], ['desperate', '절박하게'], ['impressed', '감탄해서'],
+        ['hopeful', '희망에 차서'], ['optimistic', '낙관적으로'], ['trusting', '믿는다는 듯'], ['intrigued', '흥미가 생겨서'], ['puzzled', '갸우뚱하며'], ['in disbelief', '못 믿겠다는 듯'],
+        ['smug', '우쭐해서'], ['triumphant', '의기양양하게'], ['powerful', '힘 있게'], ['startled', '흠칫 놀라'], ['jittery', '안절부절'], ['frazzled', '정신없이'],
+        ['let down', '실망해서'], ['critical', '못마땅하게'], ['disgusted', '역겨워하며'], ['repelled', '질색하며'], ['aggressive', '공격적으로'],
     ]],
     ['말하는 방식', [
         ['whispers', '속삭이며'], ['shouts', '소리치며'], ['softly', '부드럽게'], ['quietly', '조용히'], ['hushed', '숨죽여'],
-        ['barely audible', '들릴 듯 말 듯'], ['mumbling', '웅얼웅얼'], ['booming', '쩌렁쩌렁하게'], ['deadpan', '무표정하게'], ['dramatically', '극적으로'],
+        ['barely audible', '들릴 듯 말 듯'], ['mumbling', '웅얼웅얼'], ['low', '낮게'], ['threatening', '위협적으로'], ['booming', '쩌렁쩌렁하게'], ['deadpan', '무표정하게'], ['dramatically', '극적으로'],
     ]],
     ['속도 · 쉼', [
-        ['slowly', '천천히'], ['rushed', '급하게'], ['drawn out', '늘어지게'], ['snappy', '딱딱 끊어서'], ['short pause', '짧게 쉼'], ['long pause', '길게 쉼'],
+        ['slowly', '천천히'], ['rushed', '급하게'], ['speedy', '빠르게'], ['drawn out', '늘어지게'], ['snappy', '딱딱 끊어서'], ['short pause', '짧게 쉼'], ['long pause', '길게 쉼'],
     ]],
     ['반응 소리', [
         ['laughs', '웃음'], ['chuckles', '낮게 웃음'], ['giggles', '킥킥'], ['scoffs', '코웃음'], ['tsk', '쯧 혀 차기'], ['sighs', '한숨'],

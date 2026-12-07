@@ -2493,3 +2493,9 @@ body.salty .vc_ui {
 #voice_cast_settings .vc_fish_result_play:hover {
     opacity: 1;
 }
+
+/* 문장마다 연기 in the script editor: a tag field in front of each later sentence */
+.vc_e_beats { margin-top: 4px; }
+.vc_e_beat { display: flex; align-items: center; gap: 6px; margin-top: 3px; min-width: 0; }
+.vc_e_beat .vc_e_beat_tag { flex: 0 0 9.5em; width: 9.5em; min-width: 0; padding: 2px 6px; font-size: 0.85em; }
+.vc_e_beat_text { flex: 1 1 auto; min-width: 0; font-size: 0.85em; opacity: 0.75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap !important; }
