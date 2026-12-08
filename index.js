@@ -732,13 +732,15 @@ function musicRules(tag) {
     const fresh = autoMusicAllowed();
     if (!names.length && !fresh) return [];
     const first = names[0] ?? 'calm morning music';
+    // a piece in the list is not a default: with one piece made, every scene would get it
     const have = names.length
-        ? `these tags are music beds, not sounds from the story: ${names.join(', ')}. Put exactly ONE of them as the very first sound of the script, written like ${tag(`${first}, ongoing`)} — the one that best fits the mood of THIS message. Keep the same one while the mood stays the same and switch only when the mood clearly changes.`
+        ? `these tags are music beds, not sounds from the story: ${names.join(', ')}. Use one ONLY when it truly fits the mood of THIS message — then put it as the very first sound of the script, written like ${tag(`${first}, ongoing`)}. Keep the same one while the mood stays the same. A listed piece is never a default: when the mood of the scene is different from every listed piece, use none of them.`
         : 'there are no music beds yet.';
+    const off = `write ${tag('stop: music')} as the very first sound, so the music from before fades out`;
     const make = fresh
-        ? ` If ${names.length ? 'none of them fits the mood' : 'the scene has a clear mood'}, ask for a new piece instead, as the very first sound: ${tag('music: MOOD, ongoing')} where MOOD is 2 to 4 plain English words for mood and instruments (e.g. ${tag('music: tense chase strings, ongoing')}, ${tag('music: sad slow piano, ongoing')}). No names of artists, songs or works. Ask for a new piece only when the mood is clearly different from every listed one — a made piece costs money and joins the list.`
-        : (names.length ? ' If none of them fits the mood, add no music.' : '');
-    return [`- Background music: ${have}${make} Music does not count toward the sound limit and is never ended with ${tag('stop')}; it changes by itself.`];
+        ? ` ${names.length ? 'When none of them fits' : 'When the scene has a clear mood'}, ask for a new piece instead, as the very first sound: ${tag('music: MOOD, ongoing')} where MOOD is 2 to 4 plain English words for mood and instruments (e.g. ${tag('music: tense chase strings, ongoing')}, ${tag('music: sad slow piano, ongoing')}). No names of artists, songs or works. A made piece costs money and joins the list, so ask only when the scene has a strong mood of its own${names.length ? '; when it has not and no listed piece fits, ' + off : ''}.`
+        : (names.length ? ` When none of them fits, ${off}.` : '');
+    return [`- Background music: ${have}${make} Music does not count toward the sound limit. It keeps playing from message to message by itself and is ended only by ${tag('stop: music')}.`];
 }
 
 function sfxContextRules(form) {
@@ -4234,6 +4236,8 @@ function sameSfxTake(a, b) {
 function stopBedsNamed(name, ms = 1200) {
     const live = activeBeds();
     if (!name) { for (const a of live) if (!a._vcMusic) stopBed(a, ms); return; } // a plain [stop] leaves the music
+    // "[stop: music]": no piece fits this scene → the one from before fades out
+    if (/^(?:the\s+)?(?:background\s+)?(?:music|bgm)$/i.test(String(name).trim())) { for (const a of live) if (a._vcMusic) stopBed(a, 1800); return; }
     const local = localSfxFor({ type: 'sfx', text: name });
     const wanted = new Set(sfxWords(name));
     for (const a of live) {
