@@ -224,8 +224,8 @@ function tagRule(key, empty) {
     }
     return [
         `- ${key}: a short English delivery tag for voice acting, describing HOW the line is said. Usually ONE word for the feeling. Add a second part after a comma ONLY when the text clearly shows both a feeling and a manner of speaking, e.g. "anxious, whispering", "playful, softly", "bitter, slowly". Never put two feelings, or two parts that pull against each other, in one tag. ${empty}`,
-        '  feelings: soft, warm, calm, peaceful, content, happy, delighted, cute, reassuring, sympathetic, firm, serious, deadpan, dismissive, irritated, annoyed, frustrated, stressed, amused, teasing, playful, mischievous, sheepish, hesitant, cautious, nervous, anxious, vulnerable, threatened, alarmed, panicking, desperate, sad, wistful, despairing, tired, sleepy, drowsy, groggy, bored, distant, sarcastic, cold, bitter, flustered, confused, surprised, impressed, curious, questioning, thoughtful, proud, excited, amazed, hopeful, optimistic, trusting, intrigued, puzzled, in disbelief, smug, triumphant, powerful, startled, jittery, frazzled, let down, critical, disgusted, repelled, aggressive, angry, appalled, scared, pleading',
-        '  manners: whispering, softly, quietly, low, hushed, barely audible, mumbling, shouting, booming, threatening, dramatically, slowly, rushed, speedy, snappy, drawn out, short pause, long pause, laughing, laughs harder, cracking up, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, frustrated sigh, groans, tsk, hums, yawns, coughs, lip smack, swallows, gulps, sniffles, exhales sharply, inhales deeply, gasps, happy gasp, clears throat, crying, sobbing, starts crying',
+        '  feelings: soft, warm, tender, loving, passionate, calm, peaceful, content, happy, cheerful, delighted, ecstatic, cute, reassuring, sympathetic, firm, serious, deadpan, dismissive, irritated, annoyed, frustrated, stressed, furious, amused, teasing, playful, mischievous, sheepish, hesitant, cautious, uneasy, nervous, anxious, vulnerable, threatened, alarmed, panicking, desperate, sad, subdued, tearful, wistful, despairing, tired, sleepy, drowsy, groggy, bored, distant, sarcastic, cold, bitter, flustered, confused, surprised, shocked, impressed, curious, questioning, thoughtful, proud, excited, amazed, hopeful, optimistic, trusting, intrigued, puzzled, in disbelief, smug, triumphant, powerful, startled, jittery, frazzled, let down, critical, disgusted, repelled, aggressive, angry, appalled, scared, pleading',
+        '  manners: whispering, softly, quietly, low, hushed, barely audible, mumbling, shouting, screaming, booming, threatening, dramatically, slowly, rushed, speedy, snappy, drawn out, short pause, long pause, laughing, laughs harder, cracking up, chuckles, giggles, snorts, scoffs, stifling laughter, sighing, frustrated sigh, groans, tsk, hums, yawns, coughs, lip smack, swallows, gulps, sniffles, exhales sharply, inhales deeply, gasps, happy gasp, clears throat, crying, sobbing, starts crying',
         ...(intimate ? [`  intimate (only in intimate scenes between adults, where the narration shows desire, pleasure or tension): ${INTIMATE_DELIVERY}`] : []),
     ].join('\n');
 }
@@ -303,9 +303,9 @@ const EMOTION_LADDERS = [
     'Emotion ladders (step 1 → 5). Pick the tag from the step that fits the moment, but NEVER above the speaker\'s emotional range:',
     '  anger:   calm/flat → firm → irritated → angry → furious/shouting',
     '  sadness: wistful → subdued → sad → tearful → crying/sobbing',
-    '  joy:     warm → amused → cheerful → laughing → ecstatic',
-    '  fear:    uneasy → hesitant → nervous → scared → panicked/screaming',
-    '  surprise: curious → surprised → startled → shocked → gasping',
+    '  joy:     warm → amused → cheerful → excited/laughing → ecstatic',
+    '  fear:    uneasy → hesitant → nervous → scared → panicking/screaming',
+    '  surprise: curious → surprised → startled → shocked → gasps',
     '  affection: soft → warm → tender → loving → passionate',
     'Example: with range 2, even a furious moment is voiced as "firm" (anger step 2) — the voice rises only a little; with range 5 it can be "shouting".',
     'Ordinary lines without a clear emotion keep an empty tag.',
@@ -328,7 +328,7 @@ function rangeInfo(entry) {
 const EMOTION_WORDS = new Set(['firm', 'irritated', 'angry', 'furious', 'shouting', 'stern', 'annoyed', 'wistful', 'subdued', 'sad', 'tearful',
     'crying', 'sobbing', 'warm', 'amused', 'cheerful', 'laughing', 'ecstatic', 'excited', 'uneasy', 'hesitant', 'nervous', 'scared',
     'anxious', 'stressed', 'mad', 'aggressive', 'amazed', 'playful', 'proud', 'desperate', 'despairing', 'vulnerable', 'threatened',
-    'panicked', 'screaming', 'surprised', 'startled', 'shocked', 'tender', 'loving', 'passionate', 'frustrated', 'upset', 'cold', 'bitter', 'disgusted', 'repelled', 'triumphant', 'jittery', 'frazzled', 'smug']);
+    'panicked', 'panicking', 'screaming', 'surprised', 'startled', 'shocked', 'tender', 'loving', 'passionate', 'frustrated', 'upset', 'cold', 'bitter', 'disgusted', 'repelled', 'triumphant', 'jittery', 'frazzled', 'smug']);
 
 /**
  * The tag alone makes v3/v4 act it out fully — so a restrained character's tag is softened in words
@@ -368,9 +368,11 @@ function actingFlowRules() {
     if (getSettings().emotionLevel === 'strong') return [base];
     return [
         base,
-        '- Read the whole scene first, then tag. A speaker\u2019s tone carries over from their previous line: keep the same step or move ONE step up or down. Jump further only when the narration or the line itself shows a sudden break (e.g. "she snapped", "he roared", "burst into tears", something slammed, ALL CAPS, several exclamation marks in a row).',
-        '- A single "!", a short command, a sharp word or a strong opinion is emphasis, not shouting. Such lines are at most firm, irritated or excited — or have no tag at all.',
-        '- Step 4–5 tags (angry, furious, shouting, screaming, sobbing, panicked, ecstatic and the like) are rare. Use one only when the text explicitly shows that level, and go back down on the following lines unless the outburst clearly continues. In a calm conversation most lines have an empty tag or a step 1–2 tag.',
+        '- Subtext over literal words: tag the speaker\u2019s actual attitude as the narration and the scene show it, not the surface words (a playful threat or banter is teasing or amused, not angry).',
+        '- Speaker-only cues: base the tag on the current speaker\u2019s own actions and tone. Never carry another character\u2019s emotion from nearby narration over to them.',
+        '- Read the whole scene first, then tag. Escalate smoothly: a speaker\u2019s intensity moves at most ONE step up from their previous line. Jump further only when the narration or the line itself shows a sudden break (e.g. "she snapped", "he roared", "burst into tears", something slammed, ALL CAPS, several exclamation marks in a row). Coming down is free: when the talk settles into plain, ordinary lines, go straight back to an empty tag or step 1.',
+        '- A single "!", a short command, a sharp word or a strong opinion is emphasis, not shouting. Such lines are at most firm, irritated or cheerful — or have no tag at all.',
+        '- Step 4–5 tags (angry, furious, shouting, screaming, sobbing, panicking, excited, ecstatic and the like) are rare. Use one only when the text explicitly shows that level, and go back down on the following lines unless the outburst clearly continues. In a calm conversation most lines have an empty tag or a step 1–2 tag.',
     ];
 }
 
@@ -791,8 +793,8 @@ function buildClassifierPromptFrom(known, userName, text, prevText) {
         '',
         'Format:',
         translating
-            ? '[{"speaker":"Name","gender":"f","type":"speech","tag":"angry","orig":"...","text":"..."}]'
-            : '[{"speaker":"Name","gender":"f","type":"speech","tag":"angry","text":"..."}]',
+            ? '[{"speaker":"Name","gender":"f","type":"speech","tag":"","orig":"...","text":"..."},{"speaker":"Other","gender":"m","type":"speech","tag":"amused","orig":"...","text":"..."}]'
+            : '[{"speaker":"Name","gender":"f","type":"speech","tag":"","text":"..."},{"speaker":"Other","gender":"m","type":"speech","tag":"amused","text":"..."}]',
     ];
     if (s.extraInstructions?.trim()) {
         system.push('', 'Additional instructions from the user:', s.extraInstructions.trim());
@@ -1114,12 +1116,14 @@ function buildFastPrompt(text, segs, prevText, userName) {
         '- Output ONLY these lines. No prose, no JSON, no code fences.',
         '',
         'Example:',
-        '1|Cliff|m|irritated',
-        '2|Edith|f|',
+        '1|Cliff|m|',
+        '2|Edith|f|amused',
         ...(s.sfxEnabled ? ['S|2|door slam'] : []),
-        '3|waiter|m|nervous',
-        ...(anyBeats ? ['3c|pleading'] : []),
-        ...(s.includeThoughts ? ['4|-', '5|Cliff|m|wistful|thought'] : []),
+        '3|Cliff|m|irritated',
+        '4|waiter|m|nervous',
+        ...(anyBeats ? ['4c|pleading'] : []),
+        '5|Edith|f|',
+        ...(s.includeThoughts ? ['6|-', '7|Cliff|m|wistful|thought'] : []),
     ];
     if (s.extraInstructions?.trim()) {
         system.push('', 'Additional instructions from the user:', s.extraInstructions.trim());
