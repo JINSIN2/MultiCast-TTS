@@ -2050,6 +2050,9 @@ function customSfxLibrary(only = null) {
  * Sound for a sound-effect line: the user's own sounds first, then the bundled ones.
  * Returns 'name' (bundled) or 'custom:<id>', or '' when nothing fits (then the ElevenLabs tag is used).
  */
+// sounds a person makes with voice or breath: no recordings of these are bundled
+const SFX_VOCAL = /\b(?:moan\w*|groan\w*|pant\w*|breath\w*|gasp\w*|whimper\w*|whin\w*|sigh\w*|chuckl\w*|laugh\w*|giggl\w*|grunt\w*|hum\w*|purr\w*|growl\w*|sob\w*|cry\w*|inhal\w*|exhal\w*|mewl\w*|squeal\w*|yelp\w*)\b/i;
+
 function localSfxFor(line) {
     if (line?.type !== 'sfx') return '';
     const fx = parseSfx(line.text);
@@ -2073,6 +2076,7 @@ function localSfxFor(line) {
         || (!fx.by ? matchSfx(words, customSfxLibrary(c => sfxOwners(c).length > 0)) : '');
     if (mine) return mine;
     if (!getSettings().sfxLocal) return '';
+    if (fx.by && SFX_VOCAL.test(fx.name)) return ''; // that character's voice acts it
     return matchSfx(words, SFX_LIBRARY);
 }
 
@@ -2140,6 +2144,19 @@ function matchSfx(words, library) {
     return whole.file && whole.score > head.score ? whole.file : head.file;
 }
 
+/**
+ * Whether a word of a sound tag is the library word `p` or a form of it: "slam" ↔ "slamming", "knock" ↔ "knocks",
+ * "rain" ↔ "rainstorm". A word that merely begins with the same letters is another word ("pan" is not "panting").
+ */
+function sfxWordIs(word, p) {
+    if (word === p) return true;
+    if (!word.startsWith(p)) return false;
+    const rest = word.slice(p.length);
+    if (/^(?:s|es|d|ed|ing|er|ers|y)$/.test(rest)) return true;
+    if (rest.length > 1 && rest[0] === p.at(-1) && /^(?:ing|ed|er|ers)$/.test(rest.slice(1))) return true; // slam → slamming
+    return p.length >= 4 && rest.length >= 4; // a compound: rain → rainstorm
+}
+
 function matchSfxIn(words, library, allow = null) {
     let best = null;
     let bestScore = 0;
@@ -2153,7 +2170,7 @@ function matchSfxIn(words, library, allow = null) {
             let hit = false;
             let exact = false;
             for (let i = 0; i + phrase.length <= words.length && !exact; i++) {
-                if (phrase.every((p, j) => words[i + j].startsWith(p))) {
+                if (phrase.every((p, j) => sfxWordIs(words[i + j], p))) {
                     hit = true;
                     exact = phrase.every((p, j) => words[i + j] === p);
                 }
