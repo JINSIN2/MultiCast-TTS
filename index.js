@@ -69,6 +69,7 @@ const defaultSettings = Object.freeze({
     maleVoiceId: '',
     femaleVoiceId: '',
     unknownVoiceId: '',
+    sfxBlock: '',            // 🚫 sounds never played or made: names, one per line or comma ("sheets rustle")
     sfxEnabled: false,
     skipHidden: false,       // messages hidden from the AI are still read; on → skipped like notices
     showClassifyTime: false, // a short note with how long each classification took
@@ -792,6 +793,7 @@ function buildClassifierPromptFrom(known, userName, text, prevText) {
         ...(s.sfxEnabled ? [
             `- Sound effects: when the NARRATION clearly describes a distinct, audible sound (e.g. a door creaking or slamming, footsteps, thunder rumbling, clapping, a dog barking, glass shattering, a loud knock, a gunshot), add a SEPARATE entry at the point where it happens: {"speaker":"SFX","gender":"u","type":"sfx","tag":"","text":"[door creaking]"}. "text" is ONE short English sound tag in square brackets. At most ${sfxLimit()} per message. Skip quiet or vague sounds, and never put sound tags inside dialogue lines.`,
             ...(s.adultSfx ? [ADULT_SFX_RULE] : []),
+            ...sfxBlockRule(),
             `- Prefer these sound tags when one fits: ${[...customSfxLibrary().flatMap(e => e.words.filter(w => !w.startsWith('~'))), SFX_TAG_HINT].join(', ')}.`,
             ...sfxContextRules('[%]'),
             ...(translating ? ['- Sound-effect entries are NEVER translated: their "text" stays the English sound tag in [brackets].'] : []),
@@ -1118,6 +1120,7 @@ function buildFastPrompt(text, segs, prevText, userName) {
         ...(s.sfxEnabled ? [
             `- Sound effects: when the NARRATION clearly describes a distinct, audible sound (a door slamming, footsteps, thunder, glass shattering, a knock, a gunshot), add a line S|after|sound where "after" is the number of the quote it comes after (0 = before the first quote) and "sound" is ONE short English sound tag. At most ${sfxLimit()}. Skip quiet or vague sounds.`,
             ...(s.adultSfx ? [ADULT_SFX_RULE] : []),
+            ...sfxBlockRule(),
             `- Prefer these sound tags when one fits: ${[...customSfxLibrary().flatMap(e => e.words.filter(w => !w.startsWith('~'))), SFX_TAG_HINT].join(', ')}.`,
             ...sfxContextRules('S|after|%'),
         ] : []),
@@ -1882,6 +1885,24 @@ function sfxVocalText(fx) {
 }
 
 /** Sound-effect lines only play when the option is on and the model understands [tags]. */
+/** The classifier is told too, so it does not spend its few sound slots on sounds that will never play. */
+function sfxBlockRule() {
+    const names = sfxBlockList().map(w => w.join(' '));
+    return names.length ? [`- Never add these sounds (the user does not want them): ${names.slice(0, 40).join(', ')}.`] : [];
+}
+
+/** The 🚫 list as word groups: [["sheets", "rustle"], ["zipper"]]. */
+function sfxBlockList() {
+    return String(getSettings().sfxBlock ?? '').split(/[\n,]+/).map(sfxWords).filter(w => w.length);
+}
+
+/** A sound line the user never wants to hear: every word of a blocked name is in its name ("rustle" blocks "sheets rustling"). */
+function sfxBlocked(line) {
+    if (line?.type !== 'sfx' || isSfxStop(line) || autoMusicOf(line)) return false;
+    const words = sfxWords(parseSfx(line.text).name);
+    return words.length > 0 && sfxBlockList().some(block => block.every(b => words.some(w => sfxWordIs(w, b))));
+}
+
 function sfxPlayable(line = null) {
     const s = getSettings();
     if (!s.sfxEnabled) return false;
@@ -2150,6 +2171,8 @@ function matchSfx(words, library) {
  */
 function sfxWordIs(word, p) {
     if (word === p) return true;
+    // rustle → rustling, close → closing
+    if (p.length > 3 && p.endsWith('e') && word.startsWith(p.slice(0, -1)) && /^(?:ing|ed|er|ers)$/.test(word.slice(p.length - 1))) return true;
     if (!word.startsWith(p)) return false;
     const rest = word.slice(p.length);
     if (/^(?:s|es|d|ed|ing|er|ers|y)$/.test(rest)) return true;
@@ -4585,6 +4608,7 @@ function buildPlayableLines(script, { keepThoughts = false } = {}) {
         .filter(l => keepThoughts || s.includeThoughts || l.type !== 'thought')
         .filter(l => keepThoughts || listenAllows(l))
         .filter(l => l.type !== 'sfx' || keepThoughts || sfxPlayable(l))
+        .filter(l => !sfxBlocked(l))
         .map(l => (isSfxStop(l)
             ? { src: l, voiceId: SFX_STOP_VOICE, ttsText: '' }
             : (() => {
@@ -7085,6 +7109,7 @@ function editorRowHtml() {
                 <div class="vc_icon_btn vc_e_dl fa-solid fa-download" title="이 줄 음성만 mp3로 받기 (▶로 먼저 들어서 만든 뒤)"></div>
                 <div class="vc_icon_btn vc_e_up fa-solid fa-arrow-up" title="위로"></div>
                 <div class="vc_icon_btn vc_e_down fa-solid fa-arrow-down" title="아래로"></div>
+                <div class="vc_icon_btn vc_e_block fa-solid fa-ban" title="이 효과음 차단: 앞으로 이 이름의 소리는 어디서도 안 나와요 (🔔 효과음 탭에서 풀 수 있어요)"></div>
                 <div class="vc_icon_btn vc_e_del fa-solid fa-trash-can" title="삭제"></div>
             </div>
         </div>
@@ -7245,6 +7270,17 @@ function buildEditor(messageId, script) {
     });
     $editor.on('click', '.vc_e_del', function () {
         $(this).closest('.vc_edit_row').remove();
+    });
+    $editor.on('click', '.vc_e_block', function () {
+        const line = readEditorRow($(this).closest('.vc_edit_row'), { ignoreVoice: true });
+        const name = line.type === 'sfx' && !isSfxStop(line) ? sfxWords(parseSfx(line.text).name).join(' ') : '';
+        if (!name) { toastr.info('효과음 줄에서만 쓸 수 있어요.', 'MultiCast TTS', { timeOut: 2000 }); return; }
+        if (sfxBlocked(line)) { toastr.info(`"${name}"은(는) 이미 차단돼 있어요.`, 'MultiCast TTS', { timeOut: 2000 }); return; }
+        const st = getSettings();
+        st.sfxBlock = [String(st.sfxBlock ?? '').trim(), name].filter(Boolean).join('\n');
+        save();
+        $('#voice_cast_sfx_block').val(st.sfxBlock);
+        toastr.success(`"${name}" 소리를 차단했어요. 🔔 효과음 탭의 "차단한 소리"에서 풀 수 있어요.`, 'MultiCast TTS');
     });
     $editor.on('click', '.vc_e_up', function () {
         const $row = $(this).closest('.vc_edit_row');
@@ -9430,6 +9466,9 @@ function settingsHtml() {
                 <div class="vc_hint vc_sub">효과음이 따로 차례를 기다리지 않고 대사 밑에 깔려요</div>
                 <label class="vc_check vc_sw"><input id="voice_cast_sfx_adult" type="checkbox" /><span>🔞 성인 장면 효과음도 넣기</span></label>
                 <div class="vc_hint vc_sub">키스·젖은 소리·살 부딪히는 소리 같은 것도 효과음 줄로 넣어요. 소리 파일은 아래 '내 효과음'에 직접 넣고 영어 단어(kiss, wet, slap, slurp …)를 붙인 뒤 🔞 버튼을 켜주세요. 🔞 켠 소리는 이 옵션이 켜져 있을 때만 나와요. 한 메시지에 최대 8개까지 넣어요. 분류 AI나 ElevenLabs가 거절하면 안 나올 수 있어요.</div>
+                <label for="voice_cast_sfx_block">🚫 차단한 소리</label>
+                <textarea id="voice_cast_sfx_block" class="vc_field" rows="2" placeholder="예: sheets rustle"></textarea>
+                <div class="vc_hint vc_sub">여기 적은 이름의 소리는 재생도 생성도 안 해요. 영어로 한 줄에 하나씩(또는 쉼표로) 적어요. "rustle"이라고 적으면 이름에 rustle이 들어간 소리가 전부 빠져요. 📜 대본의 효과음 줄에서 🚫를 눌러도 여기에 들어가요. 차단을 풀려면 여기서 그 줄을 지우면 돼요.</div>
                 <label class="vc_check vc_sw"><input id="voice_cast_sfx_local" type="checkbox" /><span>내장 효과음 파일 먼저 쓰기</span></label>
                 <div class="vc_hint vc_sub">문, 발소리, 총소리, 천둥, 비, 전화벨 등 54개 소리가 들어 있어요. 크레딧을 안 쓰고 어느 모델에서나 나와요.</div>
                 <label class="vc_check vc_sw"><input id="voice_cast_sfx_generate" type="checkbox" /><span>없는 소리는 ElevenLabs로 만들기</span></label>
@@ -10039,6 +10078,7 @@ function bindSettingsUI() {
     bindFishUI(reloadVoicesSoon);
     $('#voice_cast_sfx_generate').prop('checked', s.sfxGenerate !== false).on('change', function () { s.sfxGenerate = !!this.checked; save(); });
     bindCheck('#voice_cast_sfx_adult', 'adultSfx');
+    $('#voice_cast_sfx_block').val(s.sfxBlock ?? '').on('input', function () { s.sfxBlock = String($(this).val() ?? '').slice(0, 2000); save(); });
     $('#voice_cast_sfx_adult').on('change', () => setTimeout(() => { updateInlinePrompt(); renderDirectTags(); }, 0));
     $('#voice_cast_sfx').prop('checked', !!s.sfxEnabled).on('change', function () { setSfx($(this).prop('checked')); });
     $('#voice_cast_load_voices').on('click', () => loadVoices(true).catch(() => {}));
