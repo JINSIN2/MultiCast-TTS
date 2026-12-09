@@ -215,7 +215,8 @@ function v4Tags() {
 
 /** The classifier's rule for a line's delivery tag. `key` is how the field is written in that output format. */
 // 🔞 on: how lines can sound in adult scenes (offered only then, and only for those scenes)
-const INTIMATE_DELIVERY = 'breathy, breathless, husky, husky and low, sultry, needy, dazed, trembling, voice trembling, shaky, strained, moaning, soft moan, stifled moan, low groan, grunting, panting, heavy breathing, ragged breathing, shaky breath, sharp inhale, whimpering, gasping, purring';
+// (the second half is for the one doing the talking: without it a composed character got "cold" on every line)
+const INTIMATE_DELIVERY = 'breathy, breathless, husky, husky and low, sultry, needy, dazed, trembling, voice trembling, shaky, strained, moaning, soft moan, stifled moan, low groan, grunting, panting, heavy breathing, ragged breathing, shaky breath, sharp inhale, whimpering, gasping, purring, low and commanding, possessive, hungry, rough, growling, low growl, husky whisper, teasing whisper, taunting, mocking, coaxing, praising, lazy drawl, dark chuckle';
 
 function tagRule(key, empty) {
     const intimate = getSettings().adultSfx;
@@ -365,9 +366,14 @@ function rangeStability(entry, base) {
  */
 function actingFlowRules() {
     const base = '- Match the intensity actually written in the text — do not exaggerate. When unsure between two steps, pick the lower one.';
-    if (getSettings().emotionLevel === 'strong') return [base];
+    // intimate scenes: the restraint below is about anger and tears, not desire — and one tag on every line is no acting at all
+    const heat = getSettings().adultSfx
+        ? ['- Intimate scenes between adults: tag what each line DOES (commanding, teasing, taunting, praising, coaxing, pleading, losing control) with the intimate list, and let the heat build as the scene does. A speaker must not get the same tag on every line — "cold", "calm" or "firm" all the way through is wrong even for a composed character: keep their composure in the choice (low and commanding, lazy drawl, dark chuckle, husky whisper) and change it from line to line. The limits on strong tags below are about anger, shouting and crying, not about desire.']
+        : [];
+    if (getSettings().emotionLevel === 'strong') return [base, ...heat];
     return [
         base,
+        ...heat,
         '- Subtext over literal words: tag the speaker\u2019s actual attitude as the narration and the scene show it, not the surface words (a playful threat or banter is teasing or amused, not angry).',
         '- Speaker-only cues: base the tag on the current speaker\u2019s own actions and tone. Never carry another character\u2019s emotion from nearby narration over to them.',
         '- Read the whole scene first, then tag. Escalate smoothly: a speaker\u2019s intensity moves at most ONE step up from their previous line. Jump further only when the narration or the line itself shows a sudden break (e.g. "she snapped", "he roared", "burst into tears", something slammed, ALL CAPS, several exclamation marks in a row). Coming down is free: when the talk settles into plain, ordinary lines, go straight back to an empty tag or step 1.',
