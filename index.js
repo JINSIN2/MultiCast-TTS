@@ -367,13 +367,16 @@ function rangeStability(entry, base) {
  */
 function actingFlowRules() {
     const base = '- Match the intensity actually written in the text — do not exaggerate. When unsure between two steps, pick the lower one.';
+    // "…, she said coldly" must not be read from the words in the quote alone ("don't make me angry" → angry)
+    const stated = '- When the narration says HOW a line is said — "said coldly", "replied flatly", "murmured", "with a smile", "without raising his voice", in any language — that stated manner IS the tag, even when the words of the line sound like another emotion. "Don\u2019t make me angry," she said coldly → cold (not angry). Read the sentence before and after the quote for this before looking at the quote itself.';
     // intimate scenes: the restraint below is about anger and tears, not desire — and one tag on every line is no acting at all
     const heat = getSettings().adultSfx
         ? ['- Intimate scenes between adults: tag what each line DOES (commanding, teasing, taunting, praising, coaxing, pleading, losing control) with the intimate list, and let the heat build as the scene does. A speaker must not get the same tag on every line — "cold", "calm" or "firm" all the way through is wrong even for a composed character: keep their composure in the choice (low and commanding, lazy drawl, dark chuckle, husky whisper) and change it from line to line. The limits on strong tags below are about anger, shouting and crying, not about desire.']
         : [];
-    if (getSettings().emotionLevel === 'strong') return [base, ...heat];
+    if (getSettings().emotionLevel === 'strong') return [base, stated, ...heat];
     return [
         base,
+        stated,
         ...heat,
         '- Subtext over literal words: tag the speaker\u2019s actual attitude as the narration and the scene show it, not the surface words (a playful threat or banter is teasing or amused, not angry).',
         '- Speaker-only cues: base the tag on the current speaker\u2019s own actions and tone. Never carry another character\u2019s emotion from nearby narration over to them.',
